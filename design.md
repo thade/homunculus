@@ -2,13 +2,17 @@
 
 Natural language → shell command → one-keypress confirm. Rust, macOS + Linux.
 
+What sets it apart from `gh copilot suggest`, Warp AI, `ai-shell` and the like: risk tiers
+decided by a parser rather than the model, execution in the parent shell so `cd` and
+history work, and a per-host knowledge store. Scope decisions should favour those three.
+
 ## Flow
 
 ```
 request ─▶ context (host.md, practices.md, session) ─▶ model
         ◀─ safe lookups (optional, ≤5) ─┘
         ─▶ proposed command ─▶ availability + risk check ─▶ menu ─▶ run / prompt / refine
-        ─▶ on failure: post-run menu (fix / edit / dismiss)
+        ─▶ on failure: post-run menu (fix / prompt / dismiss)
 ```
 
 ## CLI
@@ -29,7 +33,7 @@ hm init --refresh     regenerate host.md
 $ hm "find all videos in this folder"
   find . -type f \( -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \)
   ✓ read-only
-  [⏎] run  [e] edit  [r] refine  [?] explain  [Tab] to prompt  [q] quit
+  [⏎] run  [r] refine  [?] explain  [c] copy  [Tab] to prompt  [q] quit
 ./holiday.mkv
 ./talks/keynote 2024.mov
 … (14 files)
@@ -38,10 +42,12 @@ $ hm c "convert them all to mp4"
   find . -type f \( -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \) -print0 |
     while IFS= read -r -d '' f; do ffmpeg -n -i "$f" "${f%.*}.mp4" </dev/null; done
   ⚠ writes 14 new files under ./
-  [⏎] run  [e] edit  [r] refine  [?] explain  [p] preview  [Tab] to prompt  [q] quit
+  [⏎] run  [r] refine  [?] explain  [p] preview  [c] copy  [Tab] to prompt  [q] quit
 ```
 
-Follow-ups build on the previous *command*, not its output: "them" means "re-run that find and act on each result". This handles spaces in names and files that changed since. Captured output is context only (counts, sanity checks).
+Follow-ups build on the previous *command* when it was read-tier: "them" means "re-run that find and act on each result". This handles spaces in names and files that changed since. If the previous command wrote anything (a rename, a conversion), it is never re-run; the follow-up builds on captured output, or on the read-only prefix of the pipeline before the first write. Captured output is otherwise context only (counts, sanity checks).
+
+Loops over files always redirect stdin (`</dev/null`) so tools like ffmpeg cannot consume the list. This is a rule in the prompt, not left to the model.
 
 Menu skipped when: command has unfilled placeholders (goes to prompt, cursor on gap), not a tty (print only), or config says `confirm = "prompt"`.
 
@@ -51,11 +57,13 @@ Menu skipped when: command has unfilled placeholders (goes to prompt, cursor on 
 
 | action   | behaviour                                          | used for                          |
 |----------|----------------------------------------------------|-----------------------------------|
-| `run`    | `eval` in parent shell, output tee'd to session log | default                           |
-| `raw`    | `eval`, no capture                                  | tty programs (vim, less, ssh, htop) — auto-detected |
+| `run`    | `eval` in parent shell; stdout untouched, stderr tee'd to session log | default                 |
+| `capture`| `eval` under a pty (`script -q`), full output to session log | commands whose output a follow-up needs; chosen by the model, never for tty programs |
 | `prompt` | `print -z` / bash `READLINE_LINE`                   | Tab, placeholders                 |
 
-After `run`/`raw`, the function calls `hm` again with the exit code; non-zero shows the post-run menu.
+stdout is not piped by default: once stdout is a pipe, `ls` drops columns and colour, `git` stops paging, and users blame `hm`. The exit code plus stderr is enough for `hm fix`. Editing happens in the shell's own line editor via `prompt`; there is no in-binary editor.
+
+After `run`/`capture`, the function calls `hm` again with the exit code; non-zero shows the post-run menu.
 
 Without the hook: binary runs commands as a subprocess, Tab copies to clipboard, warns on shell-state commands.
 
@@ -67,12 +75,23 @@ Proposals only use programs present on the machine. host.md lists installed tool
 
 Parsed with tree-sitter-bash, not judged by the model. Model may add warnings but never lowers a tier. Unknown commands round up.
 
+The parser alone sees command names; destructiveness often hides in flags, arguments and indirection. Rules:
+
+- A per-command table of destructive flags and args: `find -delete` / `-exec`, `sed -i`, `rsync --delete`, `git push --force`, `git clean`, `chmod -R`, `>` / `>|` redirections, `tee`.
+- Indirection is opaque and rounds up to write-wide at least: `xargs`, `find -exec`, `bash -c`, `sh -c`, `eval`, `ssh host cmd`, `python -c`, `sudo -u`, `env`, `nohup`.
+- Unknown commands and unresolvable paths default to write-wide, never read.
+- write-local requires every written path to resolve under cwd after expansion; if any argument cannot be resolved statically, round up. Path resolution is a later milestone; until then there is no write-local tier.
+
 | tier         | examples                                   | confirm      |
 |--------------|--------------------------------------------|--------------|
 | read         | `find`, `ls`, `ffprobe`, `ufw status`      | ⏎            |
 | write-local  | writes under cwd                           | ⏎ + ⚠        |
 | write-wide   | `rm -r`, writes outside cwd, `chmod -R`    | `y`          |
 | privileged   | `sudo`, `dd`, `mkfs`, firewall, `curl \| sh` | type `yes`   |
+
+## Context bundle
+
+Every request sends a cheap, fixed bundle up front so the common cases need no lookups: cwd, a truncated `ls` of cwd, git branch and dirty state, free disk on cwd's filesystem, host.md, practices.md, and the session. Lookups are for the unusual cases.
 
 ## Safe lookups
 
@@ -88,8 +107,11 @@ Model may call a `lookup` tool before proposing. Each lookup must parse as read-
   practices.md     user-written rules ("use ufw", "media in /mnt/media")
   sessions/        per-terminal state (keyed by $HM_SESSION)
   history.jsonl    request, command, action, exit code
-./.homunculus.md   optional per-directory context
 ```
+
+host.md is regenerated lazily: `hm` hashes the mtimes of the `$PATH` directories and the package manager's db on each run and rebuilds when they change, so `brew install` is picked up without `init --refresh`.
+
+Redaction runs on everything sent to the provider: captured output, `ls` listings, and context files are scanned for key-shaped strings (AWS, GitHub, Slack tokens, `-----BEGIN`, `password=`) and `.env`-style assignments, which are replaced with `[redacted]`. Captured output from untrusted commands is data, not instructions; the prompt says so and tiers never depend on it.
 
 Session = last N steps of {request, command, exit code, truncated output}. For `hm c`, the previous command is the primary input; output is supporting context.
 
@@ -97,7 +119,7 @@ Session = last N steps of {request, command, exit code, truncated output}. For `
 
 `trait Provider` with two impls:
 - **Anthropic** — Messages API, native tool use. Default: fast model.
-- **OpenAI-compatible** — OpenAI, OpenRouter, Ollama, LM Studio, vLLM. Falls back to a JSON reply protocol for models without reliable tool calling.
+- **OpenAI-compatible** — OpenAI, OpenRouter, Ollama, LM Studio, vLLM. Falls back to a JSON reply protocol for models without reliable tool calling. Ollama is the privacy answer for a tool that sees filenames and command output, so this lands early rather than last.
 
 ## Crates
 
@@ -105,16 +127,18 @@ Session = last N steps of {request, command, exit code, truncated output}. For `
 
 ## Milestones
 
-1. One-shot: request → command → menu → run (subprocess). Anthropic only.
-2. zsh hook: run in parent shell, prompt handoff, history.
-3. Risk tiers via parser.
-4. host.md generation + practices.md.
-5. Sessions + `hm c` + post-run fix menu.
+0. Eval corpus: requests with expected command shape and expected risk tier, runnable against any provider. Doubles as the parser's test suite and is the only way to tell whether a prompt or model change made things worse.
+1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start.
+2. Risk tiers via parser: command table, indirection rounds up, no write-local yet.
+3. zsh hook: run in parent shell, prompt handoff, history, stderr capture.
+4. host.md generation (lazy refresh) + practices.md + context bundle + redaction.
+5. Sessions + `hm c` + post-run fix menu + pty capture.
 6. Safe lookups.
-7. OpenAI-compatible provider, bash hook.
+7. write-local tier via path resolution, bash hook.
 
 ## Open
 
 - Default confirm style: menu vs prompt.
-- Redaction of secrets in captured output before sending.
 - Learning from history (few-shot from accepted/refined commands).
+- How the model signals "this command needs `capture`" without being able to lower a tier.
+- Caching identical request + context bundle to skip the provider call.
