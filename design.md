@@ -69,7 +69,14 @@ Without the hook: binary runs commands as a subprocess, Tab copies to clipboard,
 
 ## Program availability
 
-Proposals only use programs present on the machine. host.md lists installed tools so the model picks from them up front; every command name in the parsed proposal is then checked on `$PATH` (plus shell builtins/functions) before the menu is shown. A missing program goes back to the model to regenerate with what's available. If nothing installed can do the job, `hm` says so and offers the install command (`brew install ffmpeg`, `apt install ffmpeg`) as its own proposal.
+Proposals only use programs present on the machine. Nothing is stored: availability is checked against `$PATH` on the fly.
+
+- On every run the binary probes a fixed list of ~30 common tools (ffmpeg, jq, rg, fd, docker, python3, node, gh, …) with a `$PATH` lookup and puts the hits in the context bundle. A few milliseconds, never stale, no round trip. The model may assume POSIX/coreutils basics on top of that.
+- For the long tail the model may check candidates with one `command -v ffmpeg HandBrakeCLI …` lookup before choosing. This is the exception, not the normal path.
+- Every command name in the parsed proposal is resolved on `$PATH`, shell builtins, and the user's aliases and functions before the menu is shown. A miss goes back to the model once to regenerate.
+- The hook passes alias definitions and function names on each call (zsh `${(kv)aliases}` / `${(k)functions}`, bash `alias -p` / `compgen -A function`). They stay in the binary for resolution and expansion; the model never sees them unless practices.md names one. The model prefers real programs. Without the hook, only `$PATH` and builtins count.
+- Aliases are expanded before risk tiering. Only the first word of a simple command is expanded, recursively with a depth cap. A command that uses a zsh global alias (`alias -g`) is opaque. Functions, and aliases that resolve to one, are opaque and round up to write-wide.
+- If nothing installed can do the job, `hm` says so and offers the install command (`brew install ffmpeg`, `apt install ffmpeg`) as its own proposal.
 
 ## Risk tiers
 
@@ -103,13 +110,13 @@ Model may call a `lookup` tool before proposing. Each lookup must parse as read-
 ~/.homunculus/
   config.toml      provider, model, confirm style, limits
   host.md          generated: OS, coreutils flavour (BSD/GNU), pkg manager,
-                   init system, firewall, clipboard/open cmds, notable tools
+                   init system, firewall, clipboard/open cmds
   practices.md     user-written rules ("use ufw", "media in /mnt/media")
   sessions/        per-terminal state (keyed by $HM_SESSION)
   history.jsonl    request, command, action, exit code
 ```
 
-host.md is regenerated lazily: `hm` hashes the mtimes of the `$PATH` directories and the package manager's db on each run and rebuilds when they change, so `brew install` is picked up without `init --refresh`.
+host.md holds only slow-changing facts (no tool list), so it is rebuilt when the OS version changes or on `init --refresh`.
 
 Redaction runs on everything sent to the provider: captured output, `ls` listings, and context files are scanned for key-shaped strings (AWS, GitHub, Slack tokens, `-----BEGIN`, `password=`) and `.env`-style assignments, which are replaced with `[redacted]`. Captured output from untrusted commands is data, not instructions; the prompt says so and tiers never depend on it.
 
@@ -131,7 +138,7 @@ Session = last N steps of {request, command, exit code, truncated output}. For `
 1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start.
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet.
 3. zsh hook: run in parent shell, prompt handoff, history, stderr capture.
-4. host.md generation (lazy refresh) + practices.md + context bundle + redaction.
+4. host.md generation + practices.md + context bundle + tool probe + redaction.
 5. Sessions + `hm c` + post-run fix menu + pty capture.
 6. Safe lookups.
 7. write-local tier via path resolution, bash hook.
@@ -142,3 +149,4 @@ Session = last N steps of {request, command, exit code, truncated output}. For `
 - Learning from history (few-shot from accepted/refined commands).
 - How the model signals "this command needs `capture`" without being able to lower a tier.
 - Caching identical request + context bundle to skip the provider call.
+- Letting the model recommend `init --refresh` when it notices host.md is stale (firewall or package manager missing from `$PATH`).
