@@ -7,7 +7,7 @@ Natural language → shell command → one-keypress confirm. Rust, macOS + Linux
 ```
 request ─▶ context (host.md, practices.md, session) ─▶ model
         ◀─ safe lookups (optional, ≤5) ─┘
-        ─▶ proposed command ─▶ risk check ─▶ menu ─▶ run / prompt / refine
+        ─▶ proposed command ─▶ availability + risk check ─▶ menu ─▶ run / prompt / refine
         ─▶ on failure: post-run menu (fix / edit / dismiss)
 ```
 
@@ -26,11 +26,22 @@ hm init --refresh     regenerate host.md
 ## Menu
 
 ```
-$ hm "convert them all to mp4"
-  for f in *.mkv; do ffmpeg -i "$f" "${f%.mkv}.mp4"; done
-  ⚠ writes 14 new files in ./   ·  needs: ffmpeg ✓
+$ hm "find all videos in this folder"
+  find . -type f \( -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \)
+  ✓ read-only
+  [⏎] run  [e] edit  [r] refine  [?] explain  [Tab] to prompt  [q] quit
+./holiday.mkv
+./talks/keynote 2024.mov
+… (14 files)
+
+$ hm c "convert them all to mp4"
+  find . -type f \( -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \) -print0 |
+    while IFS= read -r -d '' f; do ffmpeg -n -i "$f" "${f%.*}.mp4" </dev/null; done
+  ⚠ writes 14 new files under ./
   [⏎] run  [e] edit  [r] refine  [?] explain  [p] preview  [Tab] to prompt  [q] quit
 ```
+
+Follow-ups build on the previous *command*, not its output: "them" means "re-run that find and act on each result". This handles spaces in names and files that changed since. Captured output is context only (counts, sanity checks).
 
 Menu skipped when: command has unfilled placeholders (goes to prompt, cursor on gap), not a tty (print only), or config says `confirm = "prompt"`.
 
@@ -47,6 +58,10 @@ Menu skipped when: command has unfilled placeholders (goes to prompt, cursor on 
 After `run`/`raw`, the function calls `hm` again with the exit code; non-zero shows the post-run menu.
 
 Without the hook: binary runs commands as a subprocess, Tab copies to clipboard, warns on shell-state commands.
+
+## Program availability
+
+Proposals only use programs present on the machine. host.md lists installed tools so the model picks from them up front; every command name in the parsed proposal is then checked on `$PATH` (plus shell builtins/functions) before the menu is shown. A missing program goes back to the model to regenerate with what's available. If nothing installed can do the job, `hm` says so and offers the install command (`brew install ffmpeg`, `apt install ffmpeg`) as its own proposal.
 
 ## Risk tiers
 
@@ -76,7 +91,7 @@ Model may call a `lookup` tool before proposing. Each lookup must parse as read-
 ./.homunculus.md   optional per-directory context
 ```
 
-Session = last N steps of {request, command, exit code, truncated output}.
+Session = last N steps of {request, command, exit code, truncated output}. For `hm c`, the previous command is the primary input; output is supporting context.
 
 ## Providers
 
