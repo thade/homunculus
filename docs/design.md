@@ -23,11 +23,14 @@ hm -c "<request>"     follow-up (--continue); previous command in context
 hm --fix              retry last failed command with its exit code
 hm -n "<request>"     print command only (non-tty / scripting)
 hm --ro "<request>"   cap at read-only tier
-hm --init <zsh|bash>  print shell hook
+hm --init <shell>     print shell hook (zsh, bash, fish)
 hm --refresh          regenerate host.md
+hm --exit <code> --step <id>   called by the hook after a command; records the exit code
 ```
 
-Everything other than the request is a flag, never a subcommand, so a request that starts with "fix" or "init" (`hm fix the wifi`) is still a request. `-c`, `--fix`, `--init` and `--refresh` are mutually exclusive.
+Everything other than the request is a flag, never a subcommand, so a request that starts with "fix" or "init" (`hm fix the wifi`) is still a request. `-c`, `--fix`, `--init`, `--refresh` and `--exit` are mutually exclusive.
+
+Flags go before the request. Everything from the first request word on is request text, so `hm show matches with grep -n` keeps the `-n`, and `hm find x --ro` sends `--ro` as text rather than applying it. A first word starting with `-` that is not a known flag is an error.
 
 ## Menu
 
@@ -153,7 +156,7 @@ Session = last N steps of {request, command, executed, cwd, tier, exit code}. Se
 4. host.md generation + practices.md + context bundle + tool probe + redaction.
 5. Sessions + `hm -c` + post-run fix menu.
 6. Safe lookups.
-7. write-local tier via path resolution, bash hook.
+7. write-local tier via path resolution, bash and fish hooks.
 
 ## Open
 

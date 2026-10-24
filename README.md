@@ -19,7 +19,7 @@ If a command fails, `hm --fix` retries it.
 
 ## Status
 
-Not built yet. This repo holds the idea and design. See [docs/design.md](docs/design.md).
+Early. A CLI skeleton exists; nothing talks to a model or runs commands yet. See [docs/design.md](docs/design.md).
 
 ## How it works
 
@@ -41,5 +41,5 @@ hm -c "<request>"     follow-up on the last command
 hm --fix              retry the last failed command
 hm -n "<request>"     print the command only
 hm --ro "<request>"   read-only commands only
-hm --init <zsh|bash>  print the shell hook
+hm --init <shell>     print the shell hook (zsh, bash, fish)
 ```

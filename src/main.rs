@@ -1,38 +1,38 @@
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 
 use homunculus::model::Request;
 
 #[derive(Parser)]
 #[command(name = "hm", version, about = "LLM-powered shell command assistant.")]
-#[command(args_conflicts_with_subcommands = true)]
+#[command(group(ArgGroup::new("mode").args(["follow_up", "fix", "init", "refresh"])))]
 struct Cli {
-    #[command(subcommand)]
-    command: Option<Command>,
-
+    // Everything from the first word on is the request, so `grep -n` stays in it
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     request: Vec<String>,
 
-    #[arg(short = 'n', long, global = true)]
+    /// Follow up from the previous command
+    #[arg(short = 'c', long = "continue", requires = "request")]
+    follow_up: bool,
+
+    /// Retry the last failed command
+    #[arg(long, conflicts_with = "request")]
+    fix: bool,
+
+    /// Print the shell hook
+    #[arg(long, value_name = "SHELL", conflicts_with = "request")]
+    init: Option<Shell>,
+
+    /// Regenerate host.md
+    #[arg(long, conflicts_with = "request")]
+    refresh: bool,
+
+    /// Print the command only, no menu (for scripts and non-tty use)
+    #[arg(short = 'n', long)]
     print_only: bool,
 
-    #[arg(long, global = true)]
+    /// Only propose read-only commands
+    #[arg(long)]
     ro: bool,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Follow up from the previous command
-    C {
-        #[arg(required = true)]
-        request: Vec<String>,
-    },
-    /// Retry the last failed command
-    Fix,
-    /// Print the hell hook, or regen host.md
-    Init {
-        shell: Option<Shell>,
-        #[arg(long)]
-        refresh: bool,
-    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -45,26 +45,28 @@ enum Shell {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
-    match cli.command {
-        Some(Command::C { request }) => {
-            let req = Request {
-                text: request.join(" "),
-                follow_up: true,
-                read_only: cli.ro,
-            };
-            println!("{req:?}");
-        }
-        Some(Command::Fix) => println!("fix; not yet"),
-        Some(Command::Init { shell, refresh }) => println!("init: {shell:?} refresh={refresh}"),
-        None if cli.request.is_empty() => Cli::command().print_help()?,
-        None => {
-            let req = Request {
-                text: cli.request.join(" "),
-                follow_up: false,
-                read_only: cli.ro,
-            };
-            println!("{req:?}");
-        }
+    // allow_hyphen_values would otherwise turn a mistyped flag into a request
+    if let Some(first) = cli.request.first().filter(|w| w.starts_with('-')) {
+        Cli::command()
+            .error(ErrorKind::UnknownArgument, format!("unexpected argument '{first}'"))
+            .exit();
+    }
+
+    if cli.fix {
+        println!("fix; not yet");
+    } else if let Some(shell) = cli.init {
+        println!("init: {shell:?}");
+    } else if cli.refresh {
+        println!("refresh; not yet");
+    } else if cli.request.is_empty() {
+        Cli::command().print_help()?;
+    } else {
+        let req = Request {
+            text: cli.request.join(" "),
+            follow_up: cli.follow_up,
+            read_only: cli.ro,
+        };
+        println!("{req:?}");
     }
     Ok(())
 }

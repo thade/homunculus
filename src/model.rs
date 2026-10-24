@@ -37,7 +37,7 @@ pub struct Proposal {
     pub placeholders: Vec<String>,
 }
 
-/// Risk tier, decided by the parser.  Variants are in increasing order of risk.
+/// Risk tier, decided by the parser. Variants are in increasing order of risk,
 /// so `a.max(b)` is the riskier of the two and tier can only round up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
