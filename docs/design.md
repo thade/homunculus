@@ -19,13 +19,15 @@ request ─▶ context (host.md, practices.md, session) ─▶ model
 
 ```
 hm "<request>"        propose a command, show menu
-hm c "<request>"      follow-up; previous command in context
-hm fix                retry last failed command with its exit code
+hm -c "<request>"     follow-up (--continue); previous command in context
+hm --fix              retry last failed command with its exit code
 hm -n "<request>"     print command only (non-tty / scripting)
 hm --ro "<request>"   cap at read-only tier
-hm init <zsh|bash>    print shell hook
-hm init --refresh     regenerate host.md
+hm --init <zsh|bash>  print shell hook
+hm --refresh          regenerate host.md
 ```
+
+Everything other than the request is a flag, never a subcommand, so a request that starts with "fix" or "init" (`hm fix the wifi`) is still a request. `-c`, `--fix`, `--init` and `--refresh` are mutually exclusive.
 
 ## Menu
 
@@ -38,7 +40,7 @@ $ hm "find all videos in this folder"
 ./talks/keynote 2024.mov
 … (14 files)
 
-$ hm c "convert them all to mp4"
+$ hm -c "convert them all to mp4"
   find . -type f \( -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \) -print0 |
     while IFS= read -r -d '' f; do ffmpeg -n -i "$f" "${f%.*}.mp4" </dev/null; done
   ⚠ write-wide: output paths come from a variable
@@ -47,7 +49,7 @@ $ hm c "convert them all to mp4"
 
 Follow-ups build on the previous *command* when it was read-tier: "them" means "re-run that find and act on each result". This handles spaces in names and files that changed since. If the previous command wrote anything (a rename, a conversion), it is never re-run; the follow-up builds on the read-only prefix of the pipeline before the first write.
 
-Each step records the cwd it ran in. `hm c` refuses to re-run a step from a different cwd and says so. A step whose command went to the prompt (Tab) records what the shell actually ran, taken from history after the fact; if that is unavailable the step is marked `unknown` and `hm c` will not build on it.
+Each step records the cwd it ran in. `hm -c` refuses to re-run a step from a different cwd and says so. A step whose command went to the prompt (Tab) records what the shell actually ran, taken from history after the fact; if that is unavailable the step is marked `unknown` and `hm -c` will not build on it.
 
 Loops over files always redirect stdin (`</dev/null`) so tools like ffmpeg cannot consume the list. This is a rule in the prompt, not left to the model.
 
@@ -55,14 +57,14 @@ Menu skipped when: command has unfilled placeholders (goes to prompt, cursor on 
 
 ## Shell integration
 
-`eval "$(hm init zsh)"` defines an `hm` function. The binary draws UI on `/dev/tty` and returns `{action, cmd}` on fd 3; the function acts in the parent shell so `cd`/`export` persist and the command lands in history.
+`eval "$(hm --init zsh)"` defines an `hm` function. The binary draws UI on `/dev/tty` and returns `{action, cmd}` on fd 3; the function acts in the parent shell so `cd`/`export` persist and the command lands in history.
 
 | action   | behaviour                                          | used for                          |
 |----------|----------------------------------------------------|-----------------------------------|
 | `run`    | `eval` in parent shell, nothing piped; `print -s` so the command lands in history | default |
 | `prompt` | `print -z` / bash `READLINE_LINE`                   | Tab, placeholders                 |
 
-Nothing is captured. Piping stdout or stderr changes program behaviour (`ls` drops columns, `git` stops paging, progress bars vanish), and a pty capture does not run in the parent shell. `hm fix` works from the exit code and the command alone. Output capture, if it ever comes, is in-binary with a pty crate (see future.md).
+Nothing is captured. Piping stdout or stderr changes program behaviour (`ls` drops columns, `git` stops paging, progress bars vanish), and a pty capture does not run in the parent shell. `hm --fix` works from the exit code and the command alone. Output capture, if it ever comes, is in-binary with a pty crate (see future.md).
 
 The zsh function evals under `emulate -L sh`. The parser is bash; zsh-only syntax (glob qualifiers, `${(e)x}`, `=cmd`) must not run. `cd` and `export` still persist.
 
@@ -126,7 +128,7 @@ Model may call a `lookup` tool before proposing. Each lookup must parse as read-
   history.jsonl    request, command, action, exit code
 ```
 
-host.md holds only slow-changing facts (no tool list), so it is rebuilt when the OS version changes or on `init --refresh`.
+host.md holds only slow-changing facts (no tool list), so it is rebuilt when the OS version changes or on `hm --refresh`.
 
 Redaction is one function applied at two boundaries: before anything is sent to the provider, and before anything is written to `sessions/` or `history.jsonl`. It scans for key-shaped strings (AWS, GitHub, Slack tokens, `-----BEGIN`, `password=`) and `.env`-style assignments and replaces them with `[redacted]`. `~/.homunculus/` is created `0700`. Listings and context files are data, not instructions; the prompt says so and tiers never depend on them.
 
@@ -149,7 +151,7 @@ Session = last N steps of {request, command, executed, cwd, tier, exit code}. Se
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet.
 3. zsh hook: run in parent shell under `emulate -L sh`, prompt handoff, history.
 4. host.md generation + practices.md + context bundle + tool probe + redaction.
-5. Sessions + `hm c` + post-run fix menu.
+5. Sessions + `hm -c` + post-run fix menu.
 6. Safe lookups.
 7. write-local tier via path resolution, bash hook.
 
@@ -158,6 +160,6 @@ Session = last N steps of {request, command, executed, cwd, tier, exit code}. Se
 - Default confirm style: menu vs prompt.
 - Learning from history (few-shot from accepted/refined commands).
 - Caching identical request + context bundle to skip the provider call.
-- Letting the model recommend `init --refresh` when it notices host.md is stale (firewall or package manager missing from `$PATH`).
+- Letting the model recommend `hm --refresh` when it notices host.md is stale (firewall or package manager missing from `$PATH`).
 
 Postponed items are in [future.md](future.md).

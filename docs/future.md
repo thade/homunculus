@@ -40,4 +40,4 @@ Postponed on purpose. Nothing here changes the data model or the hook; each is a
 - Default confirm style: menu vs prompt. With `confirm = "prompt"`, write-wide and privileged proposals still need to show the badge and ask before handing to the line editor.
 - Few-shot from history, accepted steps only.
 - Caching identical request + context bundle.
-- Model recommends `init --refresh` when host.md looks stale.
+- Model recommends `hm --refresh` when host.md looks stale.
