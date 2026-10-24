@@ -19,8 +19,8 @@ request ─▶ context (host.md, practices.md, session) ─▶ model
 
 ```
 hm "<request>"        propose a command, show menu
-hm c "<request>"      follow-up; previous command + output in context
-hm fix                retry last failed command with its stderr
+hm c "<request>"      follow-up; previous command in context
+hm fix                retry last failed command with its exit code
 hm -n "<request>"     print command only (non-tty / scripting)
 hm --ro "<request>"   cap at read-only tier
 hm init <zsh|bash>    print shell hook
@@ -41,11 +41,13 @@ $ hm "find all videos in this folder"
 $ hm c "convert them all to mp4"
   find . -type f \( -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \) -print0 |
     while IFS= read -r -d '' f; do ffmpeg -n -i "$f" "${f%.*}.mp4" </dev/null; done
-  ⚠ writes 14 new files under ./
-  [⏎] run  [r] refine  [?] explain  [p] preview  [c] copy  [Tab] to prompt  [q] quit
+  ⚠ write-wide: output paths come from a variable
+  [y] run  [r] refine  [?] explain  [p] preview  [c] copy  [Tab] to prompt  [q] quit
 ```
 
-Follow-ups build on the previous *command* when it was read-tier: "them" means "re-run that find and act on each result". This handles spaces in names and files that changed since. If the previous command wrote anything (a rename, a conversion), it is never re-run; the follow-up builds on captured output, or on the read-only prefix of the pipeline before the first write. Captured output is otherwise context only (counts, sanity checks).
+Follow-ups build on the previous *command* when it was read-tier: "them" means "re-run that find and act on each result". This handles spaces in names and files that changed since. If the previous command wrote anything (a rename, a conversion), it is never re-run; the follow-up builds on the read-only prefix of the pipeline before the first write.
+
+Each step records the cwd it ran in. `hm c` refuses to re-run a step from a different cwd and says so. A step whose command went to the prompt (Tab) records what the shell actually ran, taken from history after the fact; if that is unavailable the step is marked `unknown` and `hm c` will not build on it.
 
 Loops over files always redirect stdin (`</dev/null`) so tools like ffmpeg cannot consume the list. This is a rule in the prompt, not left to the model.
 
@@ -57,13 +59,18 @@ Menu skipped when: command has unfilled placeholders (goes to prompt, cursor on 
 
 | action   | behaviour                                          | used for                          |
 |----------|----------------------------------------------------|-----------------------------------|
-| `run`    | `eval` in parent shell; stdout untouched, stderr tee'd to session log | default                 |
-| `capture`| `eval` under a pty (`script -q`), full output to session log | commands whose output a follow-up needs; chosen by the model, never for tty programs |
+| `run`    | `eval` in parent shell, nothing piped; `print -s` so the command lands in history | default |
 | `prompt` | `print -z` / bash `READLINE_LINE`                   | Tab, placeholders                 |
 
-stdout is not piped by default: once stdout is a pipe, `ls` drops columns and colour, `git` stops paging, and users blame `hm`. The exit code plus stderr is enough for `hm fix`. Editing happens in the shell's own line editor via `prompt`; there is no in-binary editor.
+Nothing is captured. Piping stdout or stderr changes program behaviour (`ls` drops columns, `git` stops paging, progress bars vanish), and a pty capture does not run in the parent shell. `hm fix` works from the exit code and the command alone. Output capture, if it ever comes, is in-binary with a pty crate (see future.md).
 
-After `run`/`capture`, the function calls `hm` again with the exit code; non-zero shows the post-run menu.
+The zsh function evals under `emulate -L sh`. The parser is bash; zsh-only syntax (glob qualifiers, `${(e)x}`, `=cmd`) must not run. `cd` and `export` still persist.
+
+Editing happens in the shell's own line editor via `prompt`; there is no in-binary editor.
+
+After `run`, the function calls `hm --exit <code> --step <id>`; non-zero shows the post-run menu.
+
+Session identity is `$$` plus the tty name, computed by the function on each call and never exported, so tmux panes, subshells and `sudo -E` do not share a session.
 
 Without the hook: binary runs commands as a subprocess, Tab copies to clipboard, warns on shell-state commands.
 
@@ -84,8 +91,11 @@ Parsed with tree-sitter-bash, not judged by the model. Model may add warnings bu
 
 The parser alone sees command names; destructiveness often hides in flags, arguments and indirection. Rules:
 
-- A per-command table of destructive flags and args: `find -delete` / `-exec`, `sed -i`, `rsync --delete`, `git push --force`, `git clean`, `chmod -R`, `>` / `>|` redirections, `tee`.
+- The read tier is an allowlist: a table of programs and the flags known to be safe for each. A command is read only if every program in it is in the table and every flag is on that program's list. Anything else rounds up. The table starts small (coreutils, `find` without `-delete`/`-exec`/`-fprint`, `git log`/`status`/`diff`) and grows from the eval corpus. This shape is fixed now; the contents are not.
 - Indirection is opaque and rounds up to write-wide at least: `xargs`, `find -exec`, `bash -c`, `sh -c`, `eval`, `ssh host cmd`, `python -c`, `sudo -u`, `env`, `nohup`.
+- Any environment assignment before a command (`PATH=… ls`, `GIT_PAGER=… git log`) rounds up to write-wide.
+- A parse error or missing node from tree-sitter rounds up to write-wide.
+- Redirections to a file, and `tee`, are writes.
 - Unknown commands and unresolvable paths default to write-wide, never read.
 - write-local requires every written path to resolve under cwd after expansion; if any argument cannot be resolved statically, round up. Path resolution is a later milestone; until then there is no write-local tier.
 
@@ -112,15 +122,15 @@ Model may call a `lookup` tool before proposing. Each lookup must parse as read-
   host.md          generated: OS, coreutils flavour (BSD/GNU), pkg manager,
                    init system, firewall, clipboard/open cmds
   practices.md     user-written rules ("use ufw", "media in /mnt/media")
-  sessions/        per-terminal state (keyed by $HM_SESSION)
+  sessions/        per-terminal state (keyed by $$ + tty)
   history.jsonl    request, command, action, exit code
 ```
 
 host.md holds only slow-changing facts (no tool list), so it is rebuilt when the OS version changes or on `init --refresh`.
 
-Redaction runs on everything sent to the provider: captured output, `ls` listings, and context files are scanned for key-shaped strings (AWS, GitHub, Slack tokens, `-----BEGIN`, `password=`) and `.env`-style assignments, which are replaced with `[redacted]`. Captured output from untrusted commands is data, not instructions; the prompt says so and tiers never depend on it.
+Redaction is one function applied at two boundaries: before anything is sent to the provider, and before anything is written to `sessions/` or `history.jsonl`. It scans for key-shaped strings (AWS, GitHub, Slack tokens, `-----BEGIN`, `password=`) and `.env`-style assignments and replaces them with `[redacted]`. `~/.homunculus/` is created `0700`. Listings and context files are data, not instructions; the prompt says so and tiers never depend on them.
 
-Session = last N steps of {request, command, exit code, truncated output}. For `hm c`, the previous command is the primary input; output is supporting context.
+Session = last N steps of {request, command, executed, cwd, tier, exit code}. See data_model.md.
 
 ## Providers
 
@@ -137,9 +147,9 @@ Session = last N steps of {request, command, exit code, truncated output}. For `
 0. Eval corpus: requests with expected command shape and expected risk tier, runnable against any provider. Doubles as the parser's test suite and is the only way to tell whether a prompt or model change made things worse.
 1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start.
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet.
-3. zsh hook: run in parent shell, prompt handoff, history, stderr capture.
+3. zsh hook: run in parent shell under `emulate -L sh`, prompt handoff, history.
 4. host.md generation + practices.md + context bundle + tool probe + redaction.
-5. Sessions + `hm c` + post-run fix menu + pty capture.
+5. Sessions + `hm c` + post-run fix menu.
 6. Safe lookups.
 7. write-local tier via path resolution, bash hook.
 
@@ -147,6 +157,7 @@ Session = last N steps of {request, command, exit code, truncated output}. For `
 
 - Default confirm style: menu vs prompt.
 - Learning from history (few-shot from accepted/refined commands).
-- How the model signals "this command needs `capture`" without being able to lower a tier.
 - Caching identical request + context bundle to skip the provider call.
 - Letting the model recommend `init --refresh` when it notices host.md is stale (firewall or package manager missing from `$PATH`).
+
+Postponed items are in [future.md](future.md).

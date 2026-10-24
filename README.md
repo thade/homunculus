@@ -19,7 +19,7 @@ If a command fails, `hm fix` retries it using the error output.
 
 ## Status
 
-Not built yet. This repo holds the idea and design. See [design.md](design.md).
+Not built yet. This repo holds the idea and design. See [docs/design.md](docs/design.md).
 
 ## How it works
 
