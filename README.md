@@ -41,5 +41,5 @@ hm -c "<request>"     follow-up on the last command
 hm --fix              retry the last failed command
 hm -n "<request>"     print the command only
 hm --ro "<request>"   read-only commands only
-hm --init <shell>     print the shell hook (zsh, bash, fish)
+hm --init <shell>     print the shell hook (zsh, bash)
 ```

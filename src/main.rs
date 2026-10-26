@@ -43,7 +43,6 @@ struct Cli {
 enum Shell {
     Zsh,
     Bash,
-    Fish,
 }
 
 /// What the binary gives the provider. Lookups are not enabled yet; retries
@@ -58,14 +57,11 @@ impl Host for CliHost {
     fn notify(&mut self, event: Event) {
         match event {
             Event::Retrying {
-                status,
+                cause,
                 attempt,
                 delay,
             } => {
-                eprintln!(
-                    "hm: API returned {status}; retry {attempt} in {}s",
-                    delay.as_secs()
-                );
+                eprintln!("hm: {cause}; retry {attempt} in {}s", delay.as_secs());
             }
         }
     }
@@ -130,4 +126,44 @@ fn run() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("hm").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn request_words_that_look_like_modes_are_still_a_request() {
+        let cli = parse(&["fix", "the", "wifi"]).unwrap();
+        assert_eq!(cli.request, ["fix", "the", "wifi"]);
+        assert!(!cli.fix);
+    }
+
+    #[test]
+    fn hyphens_inside_the_request_are_kept() {
+        let cli = parse(&["show", "matches", "with", "grep", "-n"]).unwrap();
+        assert_eq!(cli.request.last().unwrap(), "-n");
+        assert!(!cli.print_only);
+        let cli = parse(&["find", "x", "--ro"]).unwrap();
+        assert!(!cli.ro);
+    }
+
+    #[test]
+    fn flags_before_the_request_apply() {
+        let cli = parse(&["-n", "--ro", "-c", "list", "them"]).unwrap();
+        assert!(cli.print_only && cli.ro && cli.follow_up);
+        assert_eq!(cli.request, ["list", "them"]);
+    }
+
+    #[test]
+    fn modes_are_mutually_exclusive_and_need_or_refuse_a_request() {
+        assert!(parse(&["--fix", "--init", "zsh"]).is_err());
+        assert!(parse(&["-c"]).is_err());
+        assert!(parse(&["--fix", "x"]).is_err());
+        assert!(parse(&["--refresh"]).unwrap().refresh);
+    }
 }

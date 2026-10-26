@@ -18,6 +18,7 @@ pub const NUDGE: &str = "You did not call `propose`. Call it now with the comman
 pub fn system(ctx: &Context, req: &Request) -> String {
     let mut s = String::from(
         "You turn a request into one shell command for the user's machine. \
+         Use bash/POSIX sh syntax only; no zsh-only features such as `**` globs or glob qualifiers. \
          Call `propose` exactly once with the final command. \
          Before that you may call `lookup` with a read-only command to check what is installed; \
          prefer not to. Only use programs that are present. \
@@ -156,5 +157,6 @@ mod tests {
         assert!(s.contains("```\na.mp3\nb.mp3\n```"));
         assert!(s.contains("exit=0"));
         assert!(s.contains("never write"));
+        assert!(s.contains("bash/POSIX sh syntax"));
     }
 }

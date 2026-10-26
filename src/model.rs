@@ -72,3 +72,59 @@ pub struct Step {
     pub exit_code: Option<i32>,
     pub at: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The example step in docs/data_model.md, verbatim.
+    const EXAMPLE: &str = r#"{
+  "id": "k3f9",
+  "request": "find all videos in this folder",
+  "command": "find . -type f \\( -iname '*.mkv' ... \\)",
+  "executed": "find . -type f \\( -iname '*.mkv' ... \\)",
+  "cwd": "/home/me/videos",
+  "tier": "read",
+  "action": "run",
+  "exit_code": 0,
+  "at": "2026-10-23T14:02:11Z"
+}"#;
+
+    #[test]
+    fn step_round_trips_through_the_documented_shape() {
+        let step: Step = serde_json::from_str(EXAMPLE).unwrap();
+        assert_eq!(step.tier, Tier::Read);
+        assert_eq!(step.action, Action::Run);
+        assert_eq!(step.cwd, PathBuf::from("/home/me/videos"));
+        let back: serde_json::Value = serde_json::to_value(&step).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        assert_eq!(back, expected);
+    }
+
+    #[test]
+    fn documented_example_matches_the_doc_file() {
+        let doc =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/data_model.md"))
+                .unwrap();
+        let normalise = |s: &str| s.split_whitespace().collect::<String>();
+        assert!(
+            doc.contains("```json\n{\n  \"id\": \"k3f9\""),
+            "example block moved?"
+        );
+        let start = doc.find("{\n  \"id\": \"k3f9\"").unwrap();
+        let end = doc[start..].find("\n}").unwrap() + start + 2;
+        assert_eq!(normalise(&doc[start..end]), normalise(EXAMPLE));
+    }
+
+    #[test]
+    fn tiers_order_by_risk_and_only_round_up() {
+        assert!(Tier::Read < Tier::WriteLocal);
+        assert!(Tier::WriteLocal < Tier::WriteWide);
+        assert!(Tier::WriteWide < Tier::Privileged);
+        assert_eq!(Tier::Read.max(Tier::WriteWide), Tier::WriteWide);
+        assert_eq!(
+            serde_json::to_string(&Tier::WriteLocal).unwrap(),
+            "\"write-local\""
+        );
+    }
+}

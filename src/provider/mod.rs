@@ -35,12 +35,30 @@ pub trait Host {
 /// Progress the provider reports while a request is in flight.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// The API returned a transient error; the provider will try again after `delay`.
+    /// A transient failure; the provider will try again after `delay`.
     Retrying {
-        status: u16,
+        cause: Cause,
         attempt: u32,
         delay: Duration,
     },
+}
+
+/// Why a request is being retried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cause {
+    /// 429 or 5xx.
+    Status(u16),
+    /// Timeout, dropped connection, DNS failure.
+    Network(String),
+}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Cause::Status(s) => write!(f, "API returned {s}"),
+            Cause::Network(e) => write!(f, "network error: {e}"),
+        }
+    }
 }
 
 pub trait Provider {
@@ -217,13 +235,26 @@ impl Caller {
     ) -> Result<Value, Error> {
         let mut attempt = 0;
         loop {
-            let resp = self.transport.post(url, headers, body)?;
+            let resp = match self.transport.post(url, headers, body) {
+                Ok(r) => r,
+                Err(Error::Http(e)) if is_transient_network(&e) && attempt < self.max_retries => {
+                    attempt += 1;
+                    let delay = backoff(attempt, None);
+                    host.notify(Event::Retrying {
+                        cause: Cause::Network(e.to_string()),
+                        attempt,
+                        delay,
+                    });
+                    std::thread::sleep(delay);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if is_transient(resp.status) && attempt < self.max_retries {
                 attempt += 1;
-                let delay =
-                    Duration::from_secs(resp.retry_after.unwrap_or(1u64 << attempt).min(30));
+                let delay = backoff(attempt, resp.retry_after);
                 host.notify(Event::Retrying {
-                    status: resp.status,
+                    cause: Cause::Status(resp.status),
                     attempt,
                     delay,
                 });
@@ -243,6 +274,16 @@ impl Caller {
 
 fn is_transient(status: u16) -> bool {
     matches!(status, 429 | 500 | 502 | 503 | 529)
+}
+
+/// Anything that might succeed on a second try. Builder errors never will.
+fn is_transient_network(e: &reqwest::Error) -> bool {
+    !e.is_builder() && !e.is_redirect()
+}
+
+/// `Retry-After` if given, else 2, 4, 8… seconds, capped at 30.
+fn backoff(attempt: u32, retry_after: Option<u64>) -> Duration {
+    Duration::from_secs(retry_after.unwrap_or(1u64 << attempt.min(5)).min(30))
 }
 
 fn truncate(mut s: String, max: usize) -> String {
@@ -377,7 +418,7 @@ mod tests {
         assert_eq!(
             host.events,
             vec![Event::Retrying {
-                status: 529,
+                cause: Cause::Status(529),
                 attempt: 1,
                 delay: Duration::from_secs(0)
             }]
@@ -417,6 +458,54 @@ mod tests {
             Err(Error::Api { status: 400, .. })
         ));
         assert!(host.events.is_empty());
+    }
+
+    #[test]
+    fn backoff_never_overflows_and_caps() {
+        assert_eq!(backoff(1, None), Duration::from_secs(2));
+        assert_eq!(backoff(4, None), Duration::from_secs(16));
+        assert_eq!(backoff(64, None), Duration::from_secs(30));
+        assert_eq!(backoff(1, Some(90)), Duration::from_secs(30));
+        assert_eq!(backoff(1, Some(3)), Duration::from_secs(3));
+    }
+
+    #[test]
+    fn network_errors_are_retried_and_reported() {
+        struct Flaky(std::cell::Cell<u32>);
+        impl Transport for Flaky {
+            fn post(&self, _: &str, _: &[(&str, &str)], _: &Value) -> Result<Response, Error> {
+                self.0.set(self.0.get() + 1);
+                if self.0.get() == 1 {
+                    // A real reqwest error: an unreachable loopback port.
+                    let e = reqwest::blocking::Client::new()
+                        .get("http://127.0.0.1:9")
+                        .timeout(Duration::from_millis(200))
+                        .send()
+                        .unwrap_err();
+                    return Err(Error::Http(e));
+                }
+                Ok(Response {
+                    status: 200,
+                    body: "{}".into(),
+                    retry_after: Some(0),
+                })
+            }
+        }
+        let caller = Caller {
+            transport: Box::new(Flaky(std::cell::Cell::new(0))),
+            max_retries: 1,
+        };
+        let mut host = RecordingHost::default();
+        // The retry sleeps backoff(1) = 2s; acceptable for one test.
+        caller.call(&mut host, "u", &[], &Value::Null).unwrap();
+        assert!(matches!(
+            host.events[0],
+            Event::Retrying {
+                cause: Cause::Network(_),
+                attempt: 1,
+                ..
+            }
+        ));
     }
 
     #[test]

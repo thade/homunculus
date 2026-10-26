@@ -11,6 +11,9 @@ use crate::provider::{
     Caller, Config, Effort, Error, Host, Http, Provider, Transport, merge_extra, prompt,
 };
 
+/// Malformed tool calls tolerated per request before giving up.
+const MAX_STRIKES: u32 = 2;
+
 pub struct OpenAi {
     caller: Caller,
     key: Option<String>,
@@ -111,6 +114,10 @@ impl OpenAi {
         ];
         let mut lookups = 0;
         let mut nudged = false;
+        // Malformed tool calls go back to the model as tool errors so it can
+        // correct itself, as unknown tools and failed lookups do. Bounded,
+        // or a model that never gets it right would loop forever.
+        let mut strikes = 0;
         loop {
             let msg = self.send(host, &messages)?;
             messages.push(msg.clone());
@@ -126,18 +133,35 @@ impl OpenAi {
             }
             for call in calls {
                 let id = &call["id"];
-                let args = arguments(&call["function"]["arguments"])?;
-                match call["function"]["name"].as_str() {
-                    Some(prompt::PROPOSE) => return prompt::parse_proposal(&args),
-                    Some(prompt::LOOKUP) => {
+                let name = call["function"]["name"].as_str().unwrap_or("");
+                let result: Result<Option<Proposal>, Error> = arguments(&call["function"]["arguments"]).and_then(|args| match name {
+                    prompt::PROPOSE => prompt::parse_proposal(&args).map(Some),
+                    prompt::LOOKUP => {
                         lookups += 1;
                         if lookups > self.max_lookups {
                             return Err(Error::TooManyLookups(self.max_lookups));
                         }
                         let out = host.lookup(prompt::lookup_arg(&args)?).unwrap_or_else(|e| format!("error: {e}"));
                         messages.push(json!({"role": "tool", "tool_call_id": id, "content": out}));
+                        Ok(None)
                     }
-                    _ => messages.push(json!({"role": "tool", "tool_call_id": id, "content": "error: unknown tool"})),
+                    _ => {
+                        messages.push(json!({"role": "tool", "tool_call_id": id, "content": "error: unknown tool"}));
+                        Ok(None)
+                    }
+                });
+                match result {
+                    Ok(Some(proposal)) => return Ok(proposal),
+                    Ok(None) => {}
+                    Err(Error::Parse(e)) => {
+                        strikes += 1;
+                        if strikes > MAX_STRIKES {
+                            return Err(Error::Parse(e));
+                        }
+                        messages.push(json!({"role": "tool", "tool_call_id": id,
+                            "content": format!("error: arguments did not match the schema: {e}")}));
+                    }
+                    Err(e) => return Err(e),
                 }
             }
         }
@@ -320,6 +344,44 @@ mod tests {
         let mut host = RecordingHost::default();
         assert_eq!(p.propose(&r, &c, &mut host).unwrap().command, "ls");
         assert_eq!(host.lookups, vec!["command -v jq"]);
+    }
+
+    #[test]
+    fn malformed_arguments_are_fed_back_then_fatal() {
+        let bad = choice(
+            "tool_calls",
+            json!({"role": "assistant", "content": null,
+            "tool_calls": [call(prompt::PROPOSE, json!("{not json"))]}),
+        );
+        let good = choice(
+            "tool_calls",
+            json!({"role": "assistant", "content": null,
+            "tool_calls": [call(prompt::PROPOSE, json!({"command": "ls", "explanation": "x"}))]}),
+        );
+        let (r, c) = req();
+
+        let (fake, sent) = Fake::ok_recording(&[bad.clone(), good]);
+        let p = OpenAi::with_transport(&Config::default(), fake, None);
+        assert_eq!(
+            p.propose(&r, &c, &mut RecordingHost::default())
+                .unwrap()
+                .command,
+            "ls"
+        );
+        let second = &sent.borrow()[1]["messages"];
+        assert_eq!(second[3]["role"], "tool");
+        assert!(
+            second[3]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("error: arguments")
+        );
+
+        let p = provider(Fake::ok(&[bad.clone(), bad.clone(), bad]), false);
+        assert!(matches!(
+            p.propose(&r, &c, &mut RecordingHost::default()),
+            Err(Error::Parse(_))
+        ));
     }
 
     #[test]

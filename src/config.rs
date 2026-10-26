@@ -6,11 +6,19 @@ use serde::Deserialize;
 
 use crate::provider;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confirm {
+    /// Show the menu and act on one keypress.
+    Menu,
+    /// Hand the command to the shell prompt instead of a menu.
+    Prompt,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// `menu` or `prompt`.
-    pub confirm: String,
+    pub confirm: Confirm,
     /// Steps kept per session.
     pub session_steps: usize,
     /// Wall clock for all lookups in one request.
@@ -21,7 +29,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            confirm: "menu".into(),
+            confirm: Confirm::Menu,
             session_steps: 10,
             lookup_timeout_s: 5,
             provider: provider::Config::default(),
@@ -72,7 +80,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        assert_eq!(c.confirm, "prompt");
+        assert_eq!(c.confirm, Confirm::Prompt);
         assert_eq!(c.provider.kind, provider::Kind::OpenAi);
         assert_eq!(c.provider.effort, Some(provider::Effort::High));
         assert_eq!(c.provider.model, "claude-haiku-5-5");
@@ -106,5 +114,6 @@ mod tests {
     #[test]
     fn bad_value_is_an_error() {
         assert!(toml::from_str::<Config>("[provider]\neffort = \"lots\"").is_err());
+        assert!(toml::from_str::<Config>("confirm = \"promt\"").is_err());
     }
 }

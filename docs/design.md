@@ -23,7 +23,7 @@ hm -c "<request>"     follow-up (--continue); previous command in context
 hm --fix              retry last failed command with its exit code
 hm -n "<request>"     print command only (non-tty / scripting)
 hm --ro "<request>"   cap at read-only tier
-hm --init <shell>     print shell hook (zsh, bash, fish)
+hm --init <shell>     print shell hook (zsh, bash)
 hm --refresh          regenerate host.md
 hm --exit <code> --step <id>   called by the hook after a command; records the exit code
 ```
@@ -160,7 +160,7 @@ Two impls (`src/provider/`):
 4. host.md generation + practices.md + context bundle + tool probe + redaction.
 5. Sessions + `hm -c` + post-run fix menu.
 6. Safe lookups.
-7. write-local tier via path resolution, bash and fish hooks.
+7. write-local tier via path resolution, bash hook.
 
 ## Open
 
