@@ -48,7 +48,10 @@ fn main() -> anyhow::Result<()> {
     // allow_hyphen_values would otherwise turn a mistyped flag into a request
     if let Some(first) = cli.request.first().filter(|w| w.starts_with('-')) {
         Cli::command()
-            .error(ErrorKind::UnknownArgument, format!("unexpected argument '{first}'"))
+            .error(
+                ErrorKind::UnknownArgument,
+                format!("unexpected argument '{first}'"),
+            )
             .exit();
     }
 

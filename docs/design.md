@@ -60,7 +60,7 @@ Menu skipped when: command has unfilled placeholders (goes to prompt, cursor on 
 
 ## Shell integration
 
-`eval "$(hm --init zsh)"` defines an `hm` function. The binary draws UI on `/dev/tty` and returns `{action, cmd}` on fd 3; the function acts in the parent shell so `cd`/`export` persist and the command lands in history.
+`eval "$(hm --init zsh)"` defines an `hm` function. The binary draws UI on `/dev/tty` and returns `{action, cmd, step}` on fd 3; the function acts in the parent shell so `cd`/`export` persist and the command lands in history.
 
 | action   | behaviour                                          | used for                          |
 |----------|----------------------------------------------------|-----------------------------------|
@@ -139,13 +139,17 @@ Session = last N steps of {request, command, executed, cwd, tier, exit code}. Se
 
 ## Providers
 
-`trait Provider` with two impls:
-- **Anthropic** — Messages API, native tool use. Default: fast model.
-- **OpenAI-compatible** — OpenAI, OpenRouter, Ollama, LM Studio, vLLM. Falls back to a JSON reply protocol for models without reliable tool calling. Ollama is the privacy answer for a tool that sees filenames and command output, so this lands early rather than last.
+`trait Provider` with one method: `propose(request, context, host) -> Proposal`. `host` is a trait the binary implements with two methods: `lookup(command)` runs one safe lookup (the binary checks the allowlist and tier), and `notify(event)` receives progress the user should see, such as a retry. The provider owns the tool loop (send, run `lookup` calls through the host, repeat until the model calls `propose`) and retries 429 and 5xx inside that loop so lookups already made are kept; each retry is reported through `notify` with the status, attempt and delay. The binary owns the lookup allowlist, time limits, redaction and parsing. Two tools, `lookup` and `propose`, with the same JSON schemas on both wire formats; the proposal arrives as structured tool input, never as free text. A refusal, a truncated reply, or a turn that ends without `propose` (after one nudge) is an error on both providers.
+
+HTTP lives behind a small `Transport` trait so the loops are tested with canned replies.
+
+Two impls (`src/provider/`):
+- **Anthropic** — Messages API, native tool use, `output_config.effort` (default `low`). Default: fast model. Assistant turns are echoed back unchanged so thinking blocks survive the loop.
+- **OpenAI-compatible** — OpenAI, OpenRouter, Ollama, LM Studio, vLLM. Native function calling, or with `json_fallback` a plain JSON reply protocol for models without reliable tool calling. The key is optional, for local servers. Ollama is the privacy answer for a tool that sees filenames and command output, so this lands early rather than last.
 
 ## Crates
 
-`clap`, `tokio`, `reqwest`, `serde`/`toml`, `tree-sitter` + `tree-sitter-bash`, `crossterm`.
+`clap`, `reqwest` (blocking; one request at a time, no tokio), `serde`/`serde_json`/`toml`, `thiserror`, `tree-sitter` + `tree-sitter-bash`, `crossterm`.
 
 ## Milestones
 

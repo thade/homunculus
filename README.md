@@ -19,7 +19,7 @@ If a command fails, `hm --fix` retries it.
 
 ## Status
 
-Early. A CLI skeleton exists; nothing talks to a model or runs commands yet. See [docs/design.md](docs/design.md).
+Early. A CLI skeleton and a provider layer exist; they are not wired together and nothing runs commands yet. See [docs/design.md](docs/design.md).
 
 ## How it works
 

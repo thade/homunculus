@@ -16,16 +16,22 @@ Everything lives under `~/.homunculus/`. Files are plain text so they can be rea
 ### config.toml
 
 ```toml
-provider = "anthropic"          # anthropic | openai
-model = "claude-haiku-5-5"
-base_url = ""                   # openai provider only
 confirm = "menu"                # menu | prompt
 session_steps = 10              # steps kept per session
-lookups = 5                     # max lookups per request
-lookup_timeout_s = 5
+lookup_timeout_s = 5            # wall clock for all lookups in one request
+
+[provider]
+kind = "anthropic"              # anthropic | openai
+model = "claude-haiku-5-5"
+effort = "low"                  # anthropic: low | medium | high
+base_url = "https://api.openai.com/v1"   # openai only; Ollama: http://localhost:11434/v1
+json_fallback = false           # openai only: plain JSON replies instead of tool calls
+max_lookups = 5
+timeout_s = 60                  # per HTTP request
+max_retries = 2                 # on 429 / 5xx
 ```
 
-The API key comes from the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`), never from this file. The directory is created `0700`.
+The API key comes from the environment, never from this file: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` by default, or the variable named by `api_key_env`. The OpenAI-compatible provider works without one for local servers. The directory is created `0700`.
 
 ### host.md
 

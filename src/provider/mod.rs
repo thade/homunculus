@@ -1,0 +1,411 @@
+//! Talking to a model. One trait, two wire formats. See docs/design.md § Providers.
+//!
+//! The provider owns the tool loop: send the request, run any `lookup` calls the
+//! model makes through the [`Host`] the binary supplies, retry transient HTTP
+//! failures, and return the final `Proposal`. The binary owns everything the
+//! loop must not: the lookup allowlist, time limits, redaction of what goes out,
+//! and parsing of what comes back. Anything the user should see while the loop
+//! runs (a retry, a lookup) goes through [`Host::notify`].
+
+mod anthropic;
+mod openai;
+mod prompt;
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::model::{Context, Proposal, Request};
+
+pub use anthropic::Anthropic;
+pub use openai::OpenAi;
+
+/// What the binary gives the provider for the duration of one request.
+pub trait Host {
+    /// Run one safe lookup on behalf of the model. The binary checks the
+    /// allowlist and tier; an `Err` is fed back to the model as a failed tool
+    /// result rather than aborting the request.
+    fn lookup(&mut self, command: &str) -> Result<String, String>;
+
+    /// Something happened the user may want to see. Default: ignore.
+    fn notify(&mut self, _event: Event) {}
+}
+
+/// Progress the provider reports while a request is in flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// The API returned a transient error; the provider will try again after `delay`.
+    Retrying {
+        status: u16,
+        attempt: u32,
+        delay: Duration,
+    },
+}
+
+pub trait Provider {
+    /// Ask the model for a command. May call `host.lookup` up to `max_lookups` times.
+    fn propose(&self, req: &Request, ctx: &Context, host: &mut dyn Host)
+    -> Result<Proposal, Error>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Http(#[from] reqwest::Error),
+    #[error("API returned {status}: {body}")]
+    Api { status: u16, body: String },
+    #[error("model declined the request{}", .0.as_deref().map(|c| format!(" ({c})")).unwrap_or_default())]
+    Refusal(Option<String>),
+    #[error("model hit the output token limit before proposing")]
+    Truncated,
+    #[error("model finished without proposing a command")]
+    NoProposal,
+    #[error("model exceeded {0} lookups")]
+    TooManyLookups(usize),
+    #[error("could not parse model reply: {0}")]
+    Parse(String),
+    #[error("{0} is not set")]
+    MissingKey(String),
+}
+
+/// The `[provider]` table of config.toml.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub kind: Kind,
+    pub model: String,
+    /// OpenAI-compatible only. Ollama: `http://localhost:11434/v1`.
+    pub base_url: String,
+    /// Environment variable holding the API key. Anthropic default
+    /// `ANTHROPIC_API_KEY`, OpenAI-compatible default `OPENAI_API_KEY`.
+    /// Optional for the OpenAI-compatible provider: local servers need none.
+    pub api_key_env: Option<String>,
+    /// Anthropic only. A shell command does not need deep thought.
+    pub effort: Effort,
+    /// OpenAI-compatible only: use the plain JSON reply protocol instead of
+    /// native tool calling, for models that do it badly.
+    pub json_fallback: bool,
+    pub max_lookups: usize,
+    /// Per-request HTTP timeout.
+    pub timeout_s: u64,
+    /// Retries on 429 / 5xx before giving up.
+    pub max_retries: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Anthropic,
+    OpenAi,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            kind: Kind::Anthropic,
+            model: "claude-haiku-5-5".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            api_key_env: None,
+            effort: Effort::Low,
+            json_fallback: false,
+            max_lookups: 5,
+            timeout_s: 60,
+            max_retries: 2,
+        }
+    }
+}
+
+pub fn from_config(cfg: &Config) -> Result<Box<dyn Provider>, Error> {
+    Ok(match cfg.kind {
+        Kind::Anthropic => Box::new(Anthropic::new(cfg)?),
+        Kind::OpenAi => Box::new(OpenAi::new(cfg)?),
+    })
+}
+
+fn key_from_env(var: &str) -> Result<String, Error> {
+    std::env::var(var).map_err(|_| Error::MissingKey(var.to_owned()))
+}
+
+// ---------------------------------------------------------------------------
+// Transport: the one place HTTP happens, so the loops can be tested without it.
+
+pub(crate) struct Response {
+    pub status: u16,
+    pub body: String,
+    /// `Retry-After` in seconds, if the server sent one.
+    pub retry_after: Option<u64>,
+}
+
+pub(crate) trait Transport {
+    fn post(&self, url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Response, Error>;
+}
+
+pub(crate) struct Http {
+    client: reqwest::blocking::Client,
+}
+
+impl Http {
+    pub fn new(timeout: Duration) -> Result<Self, Error> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(timeout)
+            .build()?;
+        Ok(Self { client })
+    }
+}
+
+impl Transport for Http {
+    fn post(&self, url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Response, Error> {
+        let mut req = self.client.post(url).json(body);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let resp = req.send()?;
+        let status = resp.status().as_u16();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse().ok());
+        let body = resp.text()?;
+        Ok(Response {
+            status,
+            body,
+            retry_after,
+        })
+    }
+}
+
+/// Shared by both providers: post, retry on transient failures (telling the
+/// host each time), reject non-2xx, parse JSON.
+pub(crate) struct Caller {
+    pub transport: Box<dyn Transport>,
+    pub max_retries: u32,
+}
+
+impl Caller {
+    pub fn call(
+        &self,
+        host: &mut dyn Host,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &Value,
+    ) -> Result<Value, Error> {
+        let mut attempt = 0;
+        loop {
+            let resp = self.transport.post(url, headers, body)?;
+            if is_transient(resp.status) && attempt < self.max_retries {
+                attempt += 1;
+                let delay =
+                    Duration::from_secs(resp.retry_after.unwrap_or(1u64 << attempt).min(30));
+                host.notify(Event::Retrying {
+                    status: resp.status,
+                    attempt,
+                    delay,
+                });
+                std::thread::sleep(delay);
+                continue;
+            }
+            if !(200..300).contains(&resp.status) {
+                return Err(Error::Api {
+                    status: resp.status,
+                    body: truncate(resp.body, 500),
+                });
+            }
+            return serde_json::from_str(&resp.body).map_err(|e| Error::Parse(e.to_string()));
+        }
+    }
+}
+
+fn is_transient(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 529)
+}
+
+fn truncate(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let cut = (0..=max)
+            .rev()
+            .find(|&i| s.is_char_boundary(i))
+            .unwrap_or(0);
+        s.truncate(cut);
+        s.push('…');
+    }
+    s
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! A transport that replays canned responses, and a host that records.
+
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// Every request body the provider sent, shared with the test.
+    pub type Sent = Rc<RefCell<Vec<Value>>>;
+
+    pub struct Fake {
+        responses: RefCell<Vec<Response>>,
+        sent: Sent,
+    }
+
+    impl Fake {
+        pub fn ok(bodies: &[Value]) -> Box<dyn Transport> {
+            Self::ok_recording(bodies).0
+        }
+
+        pub fn ok_recording(bodies: &[Value]) -> (Box<dyn Transport>, Sent) {
+            let responses = bodies
+                .iter()
+                .map(|b| Response {
+                    status: 200,
+                    body: b.to_string(),
+                    retry_after: None,
+                })
+                .collect();
+            Self::with_recording(responses)
+        }
+
+        pub fn with(responses: Vec<Response>) -> Box<dyn Transport> {
+            Self::with_recording(responses).0
+        }
+
+        fn with_recording(responses: Vec<Response>) -> (Box<dyn Transport>, Sent) {
+            let sent: Sent = Rc::default();
+            let fake = Self {
+                responses: RefCell::new(responses),
+                sent: Rc::clone(&sent),
+            };
+            (Box::new(fake), sent)
+        }
+    }
+
+    impl Transport for Fake {
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+            body: &Value,
+        ) -> Result<Response, Error> {
+            self.sent.borrow_mut().push(body.clone());
+            let mut r = self.responses.borrow_mut();
+            assert!(
+                !r.is_empty(),
+                "provider made more requests than the test scripted"
+            );
+            Ok(r.remove(0))
+        }
+    }
+
+    pub struct RecordingHost {
+        pub lookups: Vec<String>,
+        pub events: Vec<Event>,
+        pub lookup_result: Result<String, String>,
+    }
+
+    impl Default for RecordingHost {
+        fn default() -> Self {
+            Self {
+                lookups: vec![],
+                events: vec![],
+                lookup_result: Ok(String::new()),
+            }
+        }
+    }
+
+    impl Host for RecordingHost {
+        fn lookup(&mut self, command: &str) -> Result<String, String> {
+            self.lookups.push(command.to_owned());
+            self.lookup_result.clone()
+        }
+        fn notify(&mut self, event: Event) {
+            self.events.push(event);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use testing::{Fake, RecordingHost};
+
+    #[test]
+    fn retries_transient_then_succeeds_and_reports() {
+        let caller = Caller {
+            transport: Fake::with(vec![
+                Response {
+                    status: 529,
+                    body: "overloaded".into(),
+                    retry_after: Some(0),
+                },
+                Response {
+                    status: 200,
+                    body: r#"{"ok":true}"#.into(),
+                    retry_after: None,
+                },
+            ]),
+            max_retries: 2,
+        };
+        let mut host = RecordingHost::default();
+        let v = caller.call(&mut host, "u", &[], &Value::Null).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(
+            host.events,
+            vec![Event::Retrying {
+                status: 529,
+                attempt: 1,
+                delay: Duration::from_secs(0)
+            }]
+        );
+    }
+
+    #[test]
+    fn gives_up_after_max_retries() {
+        let overloaded = || Response {
+            status: 429,
+            body: "slow down".into(),
+            retry_after: Some(0),
+        };
+        let caller = Caller {
+            transport: Fake::with(vec![overloaded(), overloaded()]),
+            max_retries: 1,
+        };
+        let mut host = RecordingHost::default();
+        let err = caller.call(&mut host, "u", &[], &Value::Null).unwrap_err();
+        assert!(matches!(err, Error::Api { status: 429, .. }));
+        assert_eq!(host.events.len(), 1);
+    }
+
+    #[test]
+    fn non_transient_errors_do_not_retry() {
+        let caller = Caller {
+            transport: Fake::with(vec![Response {
+                status: 400,
+                body: "bad".into(),
+                retry_after: None,
+            }]),
+            max_retries: 2,
+        };
+        let mut host = RecordingHost::default();
+        assert!(matches!(
+            caller.call(&mut host, "u", &[], &Value::Null),
+            Err(Error::Api { status: 400, .. })
+        ));
+        assert!(host.events.is_empty());
+    }
+
+    #[test]
+    fn truncate_respects_char_boundaries() {
+        assert_eq!(truncate("héllo".into(), 2), "h…");
+        assert_eq!(truncate("hi".into(), 5), "hi");
+    }
+}

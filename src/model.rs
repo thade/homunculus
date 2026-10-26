@@ -57,7 +57,7 @@ pub enum Action {
     Quit,
 }
 
-/// One line in sessions/<id>.json
+/// One line in `sessions/<id>.jsonl`
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub id: String,
