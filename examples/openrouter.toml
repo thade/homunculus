@@ -1,7 +1,12 @@
 # OpenRouter: one key, many models. Key from OPENROUTER_API_KEY.
+# Cheap models with tool calling, as measured on 2026-10-26 ($/M in, out):
+#   deepseek/deepseek-v4-flash   0.09  0.18   5–8s, good commands   ← default
+#   qwen/qwen3.7-flash           0.03  0.13   12–18s, used GNU-only `du -b` on macOS
+#   anthropic/claude-haiku-5.5   0.10  0.50   3–7s, best quality
+#   qwen/qwen3-32b               0.08  0.28   30–80s, too slow
+# Full list: https://openrouter.ai/models
 [provider]
 kind = "openai"
 base_url = "https://openrouter.ai/api/v1"
 api_key_env = "OPENROUTER_API_KEY"
-# Slugs follow anthropic/claude-haiku-<version>; check openrouter.ai/models for the newest.
-model = "anthropic/claude-haiku-4.5"
+model = "deepseek/deepseek-v4-flash"
