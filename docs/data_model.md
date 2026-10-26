@@ -77,10 +77,11 @@ Request    { text, follow_up: bool, read_only: bool }
 Context    { host, practices, session, cwd, ls, git, disk, tools: [String] }
 Proposal   { command, explanation, warnings: [String], placeholders: [String] }
 Tier       read | write-local | write-wide | privileged
-Action     run | prompt | quit
+Action     run | prompt | quit            (recorded in a step)
+Outcome    run | prompt | copy | refine | quit   (what the menu returns)
 ```
 
-The model returns a `Proposal`. The binary parses `command`, expands aliases, resolves every program, assigns a `Tier`, and shows the menu. The menu produces an `Action`.
+The model returns a `Proposal`. The binary parses `command`, expands aliases, resolves every program, assigns a `Tier`, and shows the menu. The menu returns an `Outcome`; `refine` loops back to the model, the rest become the step's `Action`.
 
 ## Hook protocol
 

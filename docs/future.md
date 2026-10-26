@@ -21,6 +21,9 @@ Postponed on purpose. Nothing here changes the data model or the hook; each is a
 
 ## Shell integration
 
+- `[p] preview`: a dry run is a per-program table (`rsync -n`, `rm` → `ls`), so it waits for the parser.
+- Warn before running a shell-state command (`cd`, `export`) as a subprocess, where it has no effect.
+
 - fish. The hook evals bash syntax in the user's shell, and fish cannot (`for … do … done`, `$(…)`, `${f%.*}`, `2>&1`). Running through `bash -c` loses `cd`, `export` and history; asking the model for fish syntax defeats the bash parser. Dropped until there is a plan.
 
 - bash `prompt` needs `bind -x`; setting `READLINE_LINE` from a plain function does nothing.

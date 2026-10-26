@@ -26,6 +26,7 @@ hm --ro "<request>"   cap at read-only tier
 hm --init <shell>     print shell hook (zsh, bash)
 hm --refresh          regenerate host.md
 hm --exit <code> --step <id>   called by the hook after a command; records the exit code
+hm --time-to-input …  also print seconds from launch to the menu (or to the command with -n)
 ```
 
 Everything other than the request is a flag, never a subcommand, so a request that starts with "fix" or "init" (`hm fix the wifi`) is still a request. `-c`, `--fix`, `--init`, `--refresh` and `--exit` are mutually exclusive.
@@ -58,6 +59,8 @@ Loops over files always redirect stdin (`</dev/null`) so tools like ffmpeg canno
 
 Menu skipped when: command has unfilled placeholders (goes to prompt, cursor on gap), not a tty (print only), or config says `confirm = "prompt"`.
 
+The menu is an inline widget on `/dev/tty`, not a full-screen TUI: stdout stays free for `-n` and the hook protocol, and the user keeps their scrollback. The key logic (`src/ui/menu.rs`) is pure over a small `Terminal` trait and returns an `Outcome` (run, prompt, copy, refine, quit), so it is tested with scripted keys; `src/ui/tty.rs` is the one adapter that touches the terminal. Raw mode is entered for one keypress at a time behind a drop guard, so a panic or Ctrl-C never leaves the shell raw; `[r] refine` and the typed `yes` read a line in cooked mode so the terminal's own editing works. Control characters and bidi overrides in a command are shown escaped. Until the parser exists the tier is unknown, the badge says so, and the command needs `y`: unknown rounds up. `[r] refine` sends the original request, the proposed command and the user's change back to the model as a new request. `[p] preview` waits for the parser.
+
 ## Shell integration
 
 `eval "$(hm --init zsh)"` defines an `hm` function. The binary draws UI on `/dev/tty` and returns `{action, cmd, step}` on fd 3; the function acts in the parent shell so `cd`/`export` persist and the command lands in history.
@@ -77,7 +80,7 @@ After `run`, the function calls `hm --exit <code> --step <id>`; non-zero shows t
 
 Session identity is `$$` plus the tty name, computed by the function on each call and never exported, so tmux panes, subshells and `sudo -E` do not share a session.
 
-Without the hook: binary runs commands as a subprocess, Tab copies to clipboard, warns on shell-state commands.
+Without the hook: binary runs commands as a subprocess (`sh -c`, terminal inherited, exit code passed through, signal deaths as 128+n), Tab and `[c]` copy to the clipboard (`pbcopy`, `wl-copy`, `xclip`, `xsel`), warns on shell-state commands.
 
 ## Program availability
 
@@ -154,7 +157,7 @@ Two impls (`src/provider/`):
 ## Milestones
 
 0. Eval corpus: requests with expected command shape and expected risk tier, runnable against any provider. Doubles as the parser's test suite and is the only way to tell whether a prompt or model change made things worse.
-1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start. *Done up to the command: `hm -n` prints one.*
+1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start. *Done, with the tier stubbed as unknown.*
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet.
 3. zsh hook: run in parent shell under `emulate -L sh`, prompt handoff, history.
 4. host.md generation + practices.md + context bundle + tool probe + redaction.

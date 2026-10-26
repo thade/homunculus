@@ -2,9 +2,11 @@ use std::process::ExitCode;
 
 use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 
+use homunculus::config::Confirm;
 use homunculus::model::Request;
 use homunculus::provider::{Event, Host};
-use homunculus::{config, context, provider};
+use homunculus::ui::{Outcome, Terminal, Tty, menu};
+use homunculus::{config, context, provider, run, ui};
 
 #[derive(Parser)]
 #[command(name = "hm", version, about = "LLM-powered shell command assistant.")]
@@ -37,6 +39,10 @@ struct Cli {
     /// Only propose read-only commands
     #[arg(long)]
     ro: bool,
+
+    /// Print how long it took from launch until the menu (or the command) appeared
+    #[arg(long)]
+    time_to_input: bool,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -68,8 +74,8 @@ impl Host for CliHost {
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
+    match main_inner() {
+        Ok(code) => code,
         Err(e) => {
             eprintln!("hm: {e:#}");
             ExitCode::FAILURE
@@ -77,7 +83,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> anyhow::Result<()> {
+fn main_inner() -> anyhow::Result<ExitCode> {
+    let started = std::time::Instant::now();
     let cli = Cli::parse();
 
     // allow_hyphen_values would otherwise turn a mistyped flag into a request
@@ -101,7 +108,7 @@ fn run() -> anyhow::Result<()> {
     }
     if cli.request.is_empty() {
         Cli::command().print_help()?;
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     let req = Request {
@@ -111,21 +118,71 @@ fn run() -> anyhow::Result<()> {
     };
     let cfg = config::load()?;
     let ctx = context::build()?;
-    let provider = provider::from_config(&cfg.provider)?;
-    let proposal = provider.propose(&req, &ctx, &mut CliHost)?;
-
-    // No parser, tiers or menu yet: print the command, and unless -n, say what it does.
-    println!("{}", proposal.command);
-    if !cli.print_only {
-        eprintln!("  {}", proposal.explanation);
-        for w in &proposal.warnings {
-            eprintln!("  ⚠ {w}");
+    // Test hook: HM_FAKE_PROPOSAL holds a Proposal as JSON, so the menu can be
+    // driven on a pty (tests/pty.sh) without a model or a key.
+    let (provider, mut proposal) = match std::env::var("HM_FAKE_PROPOSAL") {
+        Ok(json) => (None, serde_json::from_str(&json)?),
+        Err(_) => {
+            let p = provider::from_config(&cfg.provider)?;
+            let proposal = p.propose(&req, &ctx, &mut CliHost)?;
+            (Some(p), proposal)
         }
-        if !proposal.placeholders.is_empty() {
+    };
+
+    // -n, or no terminal: print the command and stop.
+    let tty = if cli.print_only { None } else { Tty::open() };
+    if cli.time_to_input {
+        eprintln!("hm: {:.2}s to input", started.elapsed().as_secs_f64());
+    }
+    let Some(mut tty) = tty else {
+        println!("{}", proposal.command);
+        // No terminal to show the menu on, but still a human may be reading stderr.
+        if !cli.print_only && !proposal.placeholders.is_empty() {
             eprintln!("  fill in: {}", proposal.placeholders.join(", "));
         }
+        return Ok(ExitCode::SUCCESS);
+    };
+
+    loop {
+        // No parser yet, so the tier is unknown and the menu rounds up.
+        let outcome = if cfg.confirm == Confirm::Prompt {
+            tty.write(&format!("  {}\n", ui::menu::display(&proposal.command)))?;
+            if !proposal.placeholders.is_empty() {
+                tty.write(&format!(
+                    "  fill in: {}\n",
+                    proposal.placeholders.join(", ")
+                ))?;
+            }
+            Outcome::Prompt(proposal.command.clone())
+        } else {
+            menu(&mut tty, &proposal, None)?
+        };
+
+        match outcome {
+            Outcome::Run(cmd) => {
+                let code = run::run(&cmd)?;
+                return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
+            }
+            Outcome::Prompt(cmd) | Outcome::Copy(cmd) => {
+                match run::copy(&cmd) {
+                    Ok(tool) => tty.write(&format!("  copied to the clipboard with {tool}; no shell hook yet, so paste to run\n"))?,
+                    Err(e) => {
+                        println!("{cmd}");
+                        tty.write(&format!("  {e}\n"))?;
+                    }
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            Outcome::Refine(change) => {
+                let Some(provider) = &provider else {
+                    anyhow::bail!("refine needs a model; unset HM_FAKE_PROPOSAL");
+                };
+                let again = provider::refine(&req, &proposal.command, &change);
+                proposal = provider.propose(&again, &ctx, &mut CliHost)?;
+            }
+            Outcome::Quit => return Ok(ExitCode::SUCCESS),
+        }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -157,6 +214,8 @@ mod tests {
         let cli = parse(&["-n", "--ro", "-c", "list", "them"]).unwrap();
         assert!(cli.print_only && cli.ro && cli.follow_up);
         assert_eq!(cli.request, ["list", "them"]);
+        assert!(parse(&["--time-to-input", "x"]).unwrap().time_to_input);
+        assert!(!cli.time_to_input);
     }
 
     #[test]

@@ -20,6 +20,7 @@ use crate::model::{Context, Proposal, Request};
 
 pub use anthropic::Anthropic;
 pub use openai::OpenAi;
+pub use prompt::refine;
 
 /// What the binary gives the provider for the duration of one request.
 pub trait Host {

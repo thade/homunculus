@@ -19,7 +19,7 @@ If a command fails, `hm --fix` retries it.
 
 ## Status
 
-Early. `hm -n "<request>"` prints a command from a real model, using cwd and a directory listing as context. No risk tiers, menu, shell hook or sessions yet, and nothing runs commands. See [docs/design.md](docs/design.md).
+Early. `hm "<request>"` asks a real model, shows the menu, and runs the command as a subprocess on `y`; refine, explain, copy and quit work. No risk tiers yet, so every command shows as unknown risk and needs `y`. No shell hook or sessions yet. See [docs/design.md](docs/design.md).
 
 ## How it works
 

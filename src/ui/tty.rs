@@ -1,0 +1,83 @@
+//! The real terminal: `/dev/tty` for output and lines, crossterm for single
+//! keys. Raw mode is entered only for the duration of one keypress and is
+//! restored by a guard, so a panic or Ctrl-C never leaves the shell raw.
+
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Write};
+
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, read};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+
+use super::menu::{Key, Terminal};
+
+pub struct Tty {
+    out: File,
+    input: BufReader<File>,
+}
+
+impl Tty {
+    /// `None` when there is no controlling terminal: print-only mode.
+    pub fn open() -> Option<Self> {
+        let out = File::options().write(true).open("/dev/tty").ok()?;
+        let input = File::open("/dev/tty").ok()?;
+        Some(Self {
+            out,
+            input: BufReader::new(input),
+        })
+    }
+}
+
+struct RawGuard;
+
+impl RawGuard {
+    fn enter() -> io::Result<Self> {
+        enable_raw_mode()?;
+        Ok(Self)
+    }
+}
+
+impl Drop for RawGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+    }
+}
+
+fn decode(ev: KeyEvent) -> Key {
+    let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
+    match ev.code {
+        KeyCode::Char('c') | KeyCode::Char('d') if ctrl => Key::CtrlC,
+        KeyCode::Char(c) => Key::Char(c),
+        KeyCode::Enter => Key::Enter,
+        KeyCode::Tab => Key::Tab,
+        KeyCode::Esc => Key::Esc,
+        _ => Key::Other,
+    }
+}
+
+impl Terminal for Tty {
+    fn key(&mut self) -> io::Result<Key> {
+        self.out.flush()?;
+        let _raw = RawGuard::enter()?;
+        loop {
+            if let Event::Key(ev) = read()?
+                && ev.kind == KeyEventKind::Press
+            {
+                return Ok(decode(ev));
+            }
+        }
+    }
+
+    fn line(&mut self, prompt: &str) -> io::Result<Option<String>> {
+        self.out.write_all(prompt.as_bytes())?;
+        self.out.flush()?;
+        let mut s = String::new();
+        if self.input.read_line(&mut s)? == 0 {
+            return Ok(None);
+        }
+        Ok(Some(s.trim_end_matches(['\n', '\r']).to_owned()))
+    }
+
+    fn write(&mut self, s: &str) -> io::Result<()> {
+        self.out.write_all(s.as_bytes())
+    }
+}
