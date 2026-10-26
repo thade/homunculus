@@ -7,7 +7,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::model::{Context, Proposal, Request};
-use crate::provider::{Caller, Config, Error, Host, Http, Provider, Transport, prompt};
+use crate::provider::{
+    Caller, Config, Effort, Error, Host, Http, Provider, Transport, merge_extra, prompt,
+};
 
 pub struct OpenAi {
     caller: Caller,
@@ -16,6 +18,8 @@ pub struct OpenAi {
     model: String,
     json_fallback: bool,
     max_lookups: usize,
+    effort: Option<Effort>,
+    extra: serde_json::Map<String, Value>,
 }
 
 impl OpenAi {
@@ -46,6 +50,8 @@ impl OpenAi {
             model: cfg.model.clone(),
             json_fallback: cfg.json_fallback,
             max_lookups: cfg.max_lookups,
+            effort: cfg.effort,
+            extra: cfg.extra.clone(),
         }
     }
 
@@ -67,6 +73,10 @@ impl OpenAi {
             body["tools"] = Self::tools();
             body["tool_choice"] = json!("auto");
         }
+        if let Some(e) = self.effort {
+            body["reasoning_effort"] = json!(e);
+        }
+        merge_extra(&mut body, &self.extra);
         let auth;
         let mut headers = Vec::new();
         if let Some(k) = &self.key {
@@ -248,6 +258,38 @@ mod tests {
 
     fn call(name: &str, args: Value) -> Value {
         json!({"id": "c1", "type": "function", "function": {"name": name, "arguments": args}})
+    }
+
+    #[test]
+    fn effort_and_extra_land_in_the_body() {
+        let (fake, sent) = Fake::ok_recording(&[choice(
+            "tool_calls",
+            json!({"role": "assistant", "content": null,
+                "tool_calls": [call(prompt::PROPOSE, json!({"command": "ls", "explanation": "x"}))]}),
+        )]);
+        let mut extra = serde_json::Map::new();
+        extra.insert("thinking".into(), json!({"type": "disabled"}));
+        let cfg = Config {
+            effort: Some(Effort::Low),
+            extra,
+            ..Config::default()
+        };
+        let p = OpenAi::with_transport(&cfg, fake, None);
+        let (r, c) = req();
+        p.propose(&r, &c, &mut RecordingHost::default()).unwrap();
+        let body = &sent.borrow()[0];
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body["thinking"]["type"], "disabled");
+
+        // Unset effort sends nothing, so servers that reject it are fine.
+        let (fake, sent) = Fake::ok_recording(&[choice(
+            "tool_calls",
+            json!({"role": "assistant", "content": null,
+                "tool_calls": [call(prompt::PROPOSE, json!({"command": "ls", "explanation": "x"}))]}),
+        )]);
+        let p = OpenAi::with_transport(&Config::default(), fake, None);
+        p.propose(&r, &c, &mut RecordingHost::default()).unwrap();
+        assert!(sent.borrow()[0].get("reasoning_effort").is_none());
     }
 
     #[test]

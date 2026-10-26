@@ -81,8 +81,10 @@ pub struct Config {
     /// `ANTHROPIC_API_KEY`, OpenAI-compatible default `OPENAI_API_KEY`.
     /// Optional for the OpenAI-compatible provider: local servers need none.
     pub api_key_env: Option<String>,
-    /// Anthropic only. A shell command does not need deep thought.
-    pub effort: Effort,
+    /// Anthropic: `output_config.effort`, default `low`. OpenAI-compatible:
+    /// sent as `reasoning_effort` only when set, since not every server
+    /// accepts it. A shell command does not need deep thought.
+    pub effort: Option<Effort>,
     /// OpenAI-compatible only: use the plain JSON reply protocol instead of
     /// native tool calling, for models that do it badly.
     pub json_fallback: bool,
@@ -91,6 +93,19 @@ pub struct Config {
     pub timeout_s: u64,
     /// Retries on 429 / 5xx before giving up.
     pub max_retries: u32,
+    /// Merged into every request body as-is, for fields one server wants
+    /// and others reject: Z.ai `thinking = { type = "disabled" }`, Ollama
+    /// `think = false`. Overrides anything the provider set.
+    pub extra: serde_json::Map<String, Value>,
+}
+
+/// Apply `extra` on top of a request body.
+pub(crate) fn merge_extra(body: &mut Value, extra: &serde_json::Map<String, Value>) {
+    if let Some(obj) = body.as_object_mut() {
+        for (k, v) in extra {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -115,11 +130,12 @@ impl Default for Config {
             model: "claude-haiku-5-5".into(),
             base_url: "https://api.openai.com/v1".into(),
             api_key_env: None,
-            effort: Effort::Low,
+            effort: None,
             json_fallback: false,
             max_lookups: 5,
             timeout_s: 60,
             max_retries: 2,
+            extra: serde_json::Map::new(),
         }
     }
 }

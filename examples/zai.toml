@@ -6,3 +6,8 @@ kind = "openai"
 base_url = "https://api.z.ai/api/coding/paas/v4"
 api_key_env = "ZAI_API_KEY"
 model = "glm-5.3-flash"
+
+# GLM-5.x thinks by default, which costs 6–30s per request. Off is plenty
+# for a shell command.
+[provider.extra]
+thinking = { type = "disabled" }

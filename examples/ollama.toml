@@ -6,3 +6,7 @@ base_url = "http://localhost:11434/v1"
 model = "qwen3:8b"
 json_fallback = true
 timeout_s = 120
+
+# Thinking models (qwen3, deepseek-r1) answer faster with it off.
+[provider.extra]
+think = false

@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use crate::model::{Context, Proposal, Request};
 use crate::provider::{
-    Caller, Config, Effort, Error, Host, Http, Provider, Transport, key_from_env, prompt,
+    Caller, Config, Effort, Error, Host, Http, Provider, Transport, key_from_env, merge_extra,
+    prompt,
 };
 
 const URL: &str = "https://api.anthropic.com/v1/messages";
@@ -19,6 +20,7 @@ pub struct Anthropic {
     key: String,
     model: String,
     effort: Effort,
+    extra: serde_json::Map<String, Value>,
     max_lookups: usize,
 }
 
@@ -37,7 +39,8 @@ impl Anthropic {
             },
             key,
             model: cfg.model.clone(),
-            effort: cfg.effort,
+            effort: cfg.effort.unwrap_or(Effort::Low),
+            extra: cfg.extra.clone(),
             max_lookups: cfg.max_lookups,
         }
     }
@@ -52,7 +55,7 @@ impl Anthropic {
     }
 
     fn send(&self, host: &mut dyn Host, system: &str, messages: &[Value]) -> Result<Value, Error> {
-        let body = json!({
+        let mut body = json!({
             "model": self.model,
             "max_tokens": MAX_TOKENS,
             "system": system,
@@ -60,6 +63,7 @@ impl Anthropic {
             "tools": Self::tools(),
             "messages": messages,
         });
+        merge_extra(&mut body, &self.extra);
         let headers = [
             ("x-api-key", self.key.as_str()),
             ("anthropic-version", VERSION),

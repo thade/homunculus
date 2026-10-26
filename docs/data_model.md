@@ -23,12 +23,15 @@ lookup_timeout_s = 5            # wall clock for all lookups in one request
 [provider]
 kind = "anthropic"              # anthropic | openai
 model = "claude-haiku-5-5"
-effort = "low"                  # anthropic: low | medium | high
+effort = "low"                  # low | medium | high; anthropic default low, openai: sent as reasoning_effort only if set
 base_url = "https://api.openai.com/v1"   # openai only; Ollama: http://localhost:11434/v1
 json_fallback = false           # openai only: plain JSON replies instead of tool calls
 max_lookups = 5
 timeout_s = 60                  # per HTTP request
 max_retries = 2                 # on 429 / 5xx
+
+[provider.extra]                # merged into every request body as-is
+thinking = { type = "disabled" }   # e.g. Z.ai; Ollama wants think = false
 ```
 
 `HM_CONFIG=<path>` reads a different file instead, for trying a provider without touching the real config. The API key comes from the environment, never from this file: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` by default, or the variable named by `api_key_env`. The OpenAI-compatible provider works without one for local servers. The directory is created `0700`.

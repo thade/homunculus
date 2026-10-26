@@ -74,7 +74,7 @@ mod tests {
         .unwrap();
         assert_eq!(c.confirm, "prompt");
         assert_eq!(c.provider.kind, provider::Kind::OpenAi);
-        assert_eq!(c.provider.effort, provider::Effort::High);
+        assert_eq!(c.provider.effort, Some(provider::Effort::High));
         assert_eq!(c.provider.model, "claude-haiku-5-5");
     }
 
@@ -92,6 +92,15 @@ mod tests {
             }
         }
         assert!(n >= 5, "only {n} example configs found");
+    }
+
+    #[test]
+    fn extra_table_round_trips_to_json() {
+        let c: Config =
+            toml::from_str("[provider.extra]\nthinking = { type = \"disabled\" }\nthink = false")
+                .unwrap();
+        assert_eq!(c.provider.extra["thinking"]["type"], "disabled");
+        assert_eq!(c.provider.extra["think"], false);
     }
 
     #[test]

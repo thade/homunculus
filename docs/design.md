@@ -145,7 +145,7 @@ HTTP lives behind a small `Transport` trait so the loops are tested with canned 
 
 Two impls (`src/provider/`):
 - **Anthropic** — Messages API, native tool use, `output_config.effort` (default `low`). Default: fast model. Assistant turns are echoed back unchanged so thinking blocks survive the loop.
-- **OpenAI-compatible** — OpenAI, OpenRouter, Ollama, LM Studio, vLLM. Native function calling, or with `json_fallback` a plain JSON reply protocol for models without reliable tool calling. The key is optional, for local servers. Ollama is the privacy answer for a tool that sees filenames and command output, so this lands early rather than last.
+- **OpenAI-compatible** — OpenAI, OpenRouter, Ollama, LM Studio, vLLM. Native function calling, or with `json_fallback` a plain JSON reply protocol for models without reliable tool calling. The key is optional, for local servers. `effort` goes out as `reasoning_effort` only when set, since servers differ; a `[provider.extra]` table is merged into every request body for server-specific fields such as Z.ai's thinking switch. Ollama is the privacy answer for a tool that sees filenames and command output, so this lands early rather than last.
 
 ## Crates
 

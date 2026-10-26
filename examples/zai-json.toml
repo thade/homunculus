@@ -6,3 +6,6 @@ base_url = "https://api.z.ai/api/coding/paas/v4"
 api_key_env = "ZAI_API_KEY"
 model = "glm-5.3-flash"
 json_fallback = true
+
+[provider.extra]
+thinking = { type = "disabled" }
