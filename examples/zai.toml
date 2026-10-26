@@ -1,0 +1,8 @@
+# Z.ai GLM models through the Coding Plan endpoint. Key from ZAI_API_KEY.
+# The general endpoint is https://api.z.ai/api/paas/v4 and is billed separately.
+# Models seen on this endpoint: glm-5.3-flash (fast), glm-5.3, glm-5.2, glm-5.
+[provider]
+kind = "openai"
+base_url = "https://api.z.ai/api/coding/paas/v4"
+api_key_env = "ZAI_API_KEY"
+model = "glm-5.3-flash"

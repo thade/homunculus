@@ -1,0 +1,7 @@
+# OpenRouter: one key, many models. Key from OPENROUTER_API_KEY.
+[provider]
+kind = "openai"
+base_url = "https://openrouter.ai/api/v1"
+api_key_env = "OPENROUTER_API_KEY"
+# Slugs follow anthropic/claude-haiku-<version>; check openrouter.ai/models for the newest.
+model = "anthropic/claude-haiku-4.5"

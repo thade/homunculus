@@ -1,6 +1,10 @@
+use std::process::ExitCode;
+
 use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 
 use homunculus::model::Request;
+use homunculus::provider::{Event, Host};
+use homunculus::{config, context, provider};
 
 #[derive(Parser)]
 #[command(name = "hm", version, about = "LLM-powered shell command assistant.")]
@@ -42,7 +46,42 @@ enum Shell {
     Fish,
 }
 
-fn main() -> anyhow::Result<()> {
+/// What the binary gives the provider. Lookups are not enabled yet; retries
+/// are shown on stderr so the user knows why nothing is happening.
+struct CliHost;
+
+impl Host for CliHost {
+    fn lookup(&mut self, _command: &str) -> Result<String, String> {
+        Err("lookups are not enabled yet".into())
+    }
+
+    fn notify(&mut self, event: Event) {
+        match event {
+            Event::Retrying {
+                status,
+                attempt,
+                delay,
+            } => {
+                eprintln!(
+                    "hm: API returned {status}; retry {attempt} in {}s",
+                    delay.as_secs()
+                );
+            }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("hm: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     // allow_hyphen_values would otherwise turn a mistyped flag into a request
@@ -56,20 +95,39 @@ fn main() -> anyhow::Result<()> {
     }
 
     if cli.fix {
-        println!("fix; not yet");
-    } else if let Some(shell) = cli.init {
-        println!("init: {shell:?}");
-    } else if cli.refresh {
-        println!("refresh; not yet");
-    } else if cli.request.is_empty() {
+        anyhow::bail!("--fix is not implemented yet");
+    }
+    if let Some(shell) = cli.init {
+        anyhow::bail!("--init {shell:?} is not implemented yet");
+    }
+    if cli.refresh {
+        anyhow::bail!("--refresh is not implemented yet");
+    }
+    if cli.request.is_empty() {
         Cli::command().print_help()?;
-    } else {
-        let req = Request {
-            text: cli.request.join(" "),
-            follow_up: cli.follow_up,
-            read_only: cli.ro,
-        };
-        println!("{req:?}");
+        return Ok(());
+    }
+
+    let req = Request {
+        text: cli.request.join(" "),
+        follow_up: cli.follow_up,
+        read_only: cli.ro,
+    };
+    let cfg = config::load()?;
+    let ctx = context::build()?;
+    let provider = provider::from_config(&cfg.provider)?;
+    let proposal = provider.propose(&req, &ctx, &mut CliHost)?;
+
+    // No parser, tiers or menu yet: print the command, and unless -n, say what it does.
+    println!("{}", proposal.command);
+    if !cli.print_only {
+        eprintln!("  {}", proposal.explanation);
+        for w in &proposal.warnings {
+            eprintln!("  ⚠ {w}");
+        }
+        if !proposal.placeholders.is_empty() {
+            eprintln!("  fill in: {}", proposal.placeholders.join(", "));
+        }
     }
     Ok(())
 }

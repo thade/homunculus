@@ -1,0 +1,6 @@
+# Anthropic, fast model. Key from ANTHROPIC_API_KEY. This is the default
+# config, so an empty file does the same.
+[provider]
+kind = "anthropic"
+model = "claude-haiku-5-5"
+effort = "low"            # low | medium | high

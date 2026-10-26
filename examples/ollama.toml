@@ -1,0 +1,8 @@
+# Local model through Ollama. No key. Start with `ollama serve` and pull the
+# model first. Small models usually need json_fallback = true.
+[provider]
+kind = "openai"
+base_url = "http://localhost:11434/v1"
+model = "qwen3:8b"
+json_fallback = true
+timeout_s = 120

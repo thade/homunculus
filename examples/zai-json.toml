@@ -1,0 +1,8 @@
+# Same as zai.toml but with the plain JSON reply protocol instead of native
+# tool calling. For models that call tools badly, or to compare the two paths.
+[provider]
+kind = "openai"
+base_url = "https://api.z.ai/api/coding/paas/v4"
+api_key_env = "ZAI_API_KEY"
+model = "glm-5.3-flash"
+json_fallback = true

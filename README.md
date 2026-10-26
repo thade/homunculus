@@ -19,7 +19,7 @@ If a command fails, `hm --fix` retries it.
 
 ## Status
 
-Early. A CLI skeleton and a provider layer exist; they are not wired together and nothing runs commands yet. See [docs/design.md](docs/design.md).
+Early. `hm -n "<request>"` prints a command from a real model, using cwd and a directory listing as context. No risk tiers, menu, shell hook or sessions yet, and nothing runs commands. See [docs/design.md](docs/design.md).
 
 ## How it works
 
@@ -31,7 +31,7 @@ Early. A CLI skeleton and a provider layer exist; they are not wired together an
 
 ## Providers
 
-Anthropic, or anything with an OpenAI-compatible API, including Ollama for local models.
+Anthropic, or anything with an OpenAI-compatible API, including Ollama for local models. Example configs for each are in [examples/](examples/); point `HM_CONFIG` at one to try it.
 
 ## Planned CLI
 

@@ -31,7 +31,7 @@ timeout_s = 60                  # per HTTP request
 max_retries = 2                 # on 429 / 5xx
 ```
 
-The API key comes from the environment, never from this file: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` by default, or the variable named by `api_key_env`. The OpenAI-compatible provider works without one for local servers. The directory is created `0700`.
+`HM_CONFIG=<path>` reads a different file instead, for trying a provider without touching the real config. The API key comes from the environment, never from this file: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` by default, or the variable named by `api_key_env`. The OpenAI-compatible provider works without one for local servers. The directory is created `0700`.
 
 ### host.md
 

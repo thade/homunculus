@@ -28,6 +28,13 @@ Postponed on purpose. Nothing here changes the data model or the hook; each is a
 - Detect fd 3 already in use by the user's own script.
 - Prune old session files.
 
+## Providers
+
+- 429 is ambiguous: Z.ai returns it for "insufficient balance" with error code 1113, which no retry will fix. Retry 429 only when `Retry-After` is present, or stop retrying when the body is identical twice.
+- Effort on the OpenAI path: OpenAI takes `reasoning_effort`, Z.ai `thinking = {type = "disabled"}`, Ollama `think`. Send `reasoning_effort` only when set, and add a `[provider.extra]` table merged into every request body so per-server fields need no code. Until then GLM-5.x thinks on every request (6–30s).
+- Named provider profiles in config.toml with `-p <name>` and `-m <model>` overrides, so the eval corpus can run against each.
+- Z.ai: the general endpoint `api.z.ai/api/paas/v4` and the Coding Plan endpoint `api.z.ai/api/coding/paas/v4` are separate pools with separate billing. glm-5.3-flash takes 6–30s per request against Haiku's 2s.
+
 ## Context and lookups
 
 - Restrict lookups to `command -v` and `<tool> --version`; no path arguments. `ufw status` needs root.

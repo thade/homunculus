@@ -113,7 +113,7 @@ The parser alone sees command names; destructiveness often hides in flags, argum
 
 ## Context bundle
 
-Every request sends a cheap, fixed bundle up front so the common cases need no lookups: cwd, a truncated `ls` of cwd, git branch and dirty state, free disk on cwd's filesystem, host.md, practices.md, and the session. Lookups are for the unusual cases.
+Every request sends a cheap, fixed bundle up front so the common cases need no lookups: cwd, a truncated `ls` of cwd, git branch and dirty state, free disk on cwd's filesystem, host.md, practices.md, and the session. Lookups are for the unusual cases. Built in `src/context.rs`; until host.md exists, the host line is OS, architecture and coreutils flavour, which is enough for the model to pick `stat -f` over `stat -c`.
 
 ## Safe lookups
 
@@ -154,7 +154,7 @@ Two impls (`src/provider/`):
 ## Milestones
 
 0. Eval corpus: requests with expected command shape and expected risk tier, runnable against any provider. Doubles as the parser's test suite and is the only way to tell whether a prompt or model change made things worse.
-1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start.
+1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start. *Done up to the command: `hm -n` prints one.*
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet.
 3. zsh hook: run in parent shell under `emulate -L sh`, prompt handoff, history.
 4. host.md generation + practices.md + context bundle + tool probe + redaction.
