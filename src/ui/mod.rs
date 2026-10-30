@@ -5,5 +5,5 @@
 pub mod menu;
 pub mod tty;
 
-pub use menu::{Key, Outcome, Terminal, menu};
+pub use menu::{Key, Outcome, Style, Terminal, menu, render};
 pub use tty::Tty;

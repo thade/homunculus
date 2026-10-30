@@ -24,6 +24,60 @@ pub trait Terminal {
     /// `None` on end of input.
     fn line(&mut self, prompt: &str) -> io::Result<Option<String>>;
     fn write(&mut self, s: &str) -> io::Result<()>;
+    /// Whether ANSI colour and weight escapes are wanted. Off by default so
+    /// a test or a pipe sees plain text.
+    fn colour(&self) -> bool {
+        false
+    }
+}
+
+/// ANSI styling, or plain text when colour is off. Every escape the menu
+/// emits goes through here, so turning colour off leaves no trace.
+#[derive(Debug, Clone, Copy)]
+pub struct Style {
+    on: bool,
+}
+
+impl Style {
+    pub fn new(on: bool) -> Self {
+        Self { on }
+    }
+
+    fn paint(self, code: &str, s: &str) -> String {
+        if self.on {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_owned()
+        }
+    }
+
+    fn bold(self, s: &str) -> String {
+        self.paint("1", s)
+    }
+    fn dim(self, s: &str) -> String {
+        self.paint("2", s)
+    }
+    fn yellow(self, s: &str) -> String {
+        self.paint("33", s)
+    }
+    fn cyan(self, s: &str) -> String {
+        self.paint("36", s)
+    }
+
+    /// The tier's colour: green for read-only, red for privileged, yellow
+    /// for anything that writes or is unknown.
+    fn tier(self, tier: Option<Tier>, s: &str) -> String {
+        match tier {
+            Some(Tier::Read) => self.paint("32", s),
+            Some(Tier::Privileged) => self.paint("31", s),
+            Some(Tier::WriteLocal | Tier::WriteWide) | None => self.yellow(s),
+        }
+    }
+
+    /// A key hint: the key stands out, the label recedes.
+    fn key(self, k: &str, label: &str) -> String {
+        format!("{} {}", self.bold(&self.cyan(k)), self.dim(label))
+    }
 }
 
 /// The user's decision. `Run`, `Prompt` and `Copy` carry the command.
@@ -82,33 +136,53 @@ pub fn display(cmd: &str) -> String {
     out
 }
 
-fn render(p: &Proposal, tier: Option<Tier>) -> String {
-    let run_key = if !p.placeholders.is_empty() {
-        "[⏎] fill in at prompt"
+/// Lines written after the menu (the explanation, prompts, refusals) are
+/// indented to sit under the body text, past the gutter bar.
+const INDENT: &str = "   ";
+
+/// The menu: a tier-coloured bar down the left, then the command, the badge,
+/// a row per warning, a blank row, and the key hints.
+pub fn render(p: &Proposal, tier: Option<Tier>, st: Style) -> String {
+    let bar = format!(" {} ", st.tier(tier, "▌"));
+    let run = if !p.placeholders.is_empty() {
+        st.key("⏎", "fill in at prompt")
     } else {
         match confirm_for(tier) {
-            Confirm::Enter => "[⏎] run",
-            Confirm::Y => "[y] run",
-            Confirm::TypedYes => "[y] run (type yes)",
+            Confirm::Enter => st.key("⏎", "run"),
+            Confirm::Y => st.key("y", "run"),
+            Confirm::TypedYes => st.key("y", "run (type yes)"),
         }
     };
     // The model's warnings are safety notes: always on screen, not behind `?`.
-    let mut s = format!("  {}\n  {}\n", display(&p.command), badge(tier));
-    for w in &p.warnings {
-        let _ = writeln!(s, "  ⚠ {w}");
-    }
+    // They tend to be sentences, so each gets its own row under the badge.
+    let mut rows = vec![st.bold(&display(&p.command)), st.tier(tier, badge(tier))];
+    rows.extend(p.warnings.iter().map(|w| st.yellow(&format!("⚠ {w}"))));
     if !p.placeholders.is_empty() {
-        let _ = writeln!(s, "  fill in: {}", p.placeholders.join(", "));
+        rows.push(st.dim(&format!("fill in: {}", p.placeholders.join(", "))));
     }
-    let _ = writeln!(
-        s,
-        "  {run_key}  [r] refine  [?] explain  [c] copy  [Tab] to prompt  [q] quit"
+    rows.push(String::new());
+    rows.push(
+        [
+            run,
+            st.key("r", "refine"),
+            st.key("?", "explain"),
+            st.key("c", "copy"),
+            st.key("⇥", "prompt"),
+            st.key("q", "quit"),
+        ]
+        .join("  "),
     );
+    let mut s = String::new();
+    for r in rows {
+        s.push_str(&bar);
+        s.push_str(&r);
+        s.push('\n');
+    }
     s
 }
 
 fn explain(p: &Proposal) -> String {
-    format!("  {}\n", p.explanation)
+    format!("{INDENT}{}\n", p.explanation)
 }
 
 /// Show the proposal and wait for a decision. Ignores keys that mean nothing.
@@ -129,7 +203,12 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, tier: Option<Tier>) -> io::Resul
             Outcome::Run(cmd())
         }
     };
-    t.write(&render(p, tier))?;
+    let st = Style::new(t.colour());
+    t.write(&render(p, tier, st))?;
+    let needs_y = format!("{INDENT}{}\n", st.dim("this command needs y to run"));
+    let not_run = format!("{INDENT}{}\n", st.dim("not run"));
+    let yes_prompt = format!("{INDENT}{}", st.dim("type yes to run: "));
+    let refine_prompt = format!("{INDENT}{}", st.dim("refine: "));
     loop {
         // Caps lock or an emphatic Y should still work.
         let key = match t.key()? {
@@ -138,14 +217,14 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, tier: Option<Tier>) -> io::Resul
         };
         match key {
             Key::Enter if need == Confirm::Enter => return Ok(run()),
-            Key::Enter => t.write("  this command needs y to run\n")?,
+            Key::Enter => t.write(&needs_y)?,
             Key::Char('y') if need == Confirm::Y => return Ok(run()),
-            Key::Char('y') if need == Confirm::TypedYes => match t.line("  type yes to run: ")? {
+            Key::Char('y') if need == Confirm::TypedYes => match t.line(&yes_prompt)? {
                 Some(s) if s.trim() == "yes" => return Ok(run()),
-                _ => t.write("  not run\n")?,
+                _ => t.write(&not_run)?,
             },
             Key::Char('y') => return Ok(run()),
-            Key::Char('r') => match t.line("  refine: ")? {
+            Key::Char('r') => match t.line(&refine_prompt)? {
                 Some(s) if !s.trim().is_empty() => return Ok(Outcome::Refine(s.trim().to_owned())),
                 _ => {}
             },

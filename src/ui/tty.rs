@@ -13,6 +13,7 @@ use super::menu::{Key, Terminal};
 pub struct Tty {
     out: File,
     input: BufReader<File>,
+    colour: bool,
 }
 
 impl Tty {
@@ -23,8 +24,18 @@ impl Tty {
         Some(Self {
             out,
             input: BufReader::new(input),
+            colour: wants_colour(),
         })
     }
+}
+
+/// `NO_COLOR` set to anything non-empty turns colour off (no-color.org), and
+/// so does a dumb terminal. Everything else gets it: /dev/tty is a terminal
+/// by definition, so there is no pipe to check for.
+fn wants_colour() -> bool {
+    let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+    let dumb = std::env::var("TERM").is_ok_and(|t| t == "dumb");
+    !no_color && !dumb
 }
 
 struct RawGuard;
@@ -79,5 +90,9 @@ impl Terminal for Tty {
 
     fn write(&mut self, s: &str) -> io::Result<()> {
         self.out.write_all(s.as_bytes())
+    }
+
+    fn colour(&self) -> bool {
+        self.colour
     }
 }
