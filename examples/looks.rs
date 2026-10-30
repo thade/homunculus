@@ -1,140 +1,120 @@
-//! Throwaway gallery of menu looks. Not wired into the real menu: it prints
-//! the gutter layout with a face floating to the right of the body, no
-//! closing rule, in a couple of hand spacings.
+//! Throwaway gallery of menu looks, drawn by the real `render`, so what it
+//! shows is what `hm` shows. Default mode walks the states: every tier, a
+//! command with placeholders, the lines that follow a keypress, a long
+//! command, and the whole thing without colour.
 //!
 //!     cargo run --example looks
-//!     cargo run --example looks -- read     (badge colours for a read-only tier)
+//!     cargo run --example looks -- mascots    (mascot candidates, kept for later)
 
 use std::env;
 
-// ANSI, kept raw so the escapes are visible in the source.
+use homunculus::model::{Proposal, Tier};
+use homunculus::ui::{Style, render};
+
 const R: &str = "\x1b[0m";
-const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
 const GRAY: &str = "\x1b[90m";
-const GREEN: &str = "\x1b[32m";
-const YELLOW: &str = "\x1b[33m";
-const CYAN: &str = "\x1b[36m";
 const MAGENTA: &str = "\x1b[35m";
-
-struct Look {
-    command: &'static str,
-    badge: &'static str,
-    badge_colour: &'static str,
-    warnings: &'static [&'static str],
-    run_key: &'static str,
-}
-
-/// Column the face sits at, from the start of the body text.
-const FACE_AT: usize = 54;
-
-fn width(s: &str) -> usize {
-    // Good enough for a gallery: strip escapes, count chars.
-    let mut n = 0;
-    let mut in_esc = false;
-    for c in s.chars() {
-        match (in_esc, c) {
-            (true, 'm') => in_esc = false,
-            (true, _) => {}
-            (false, '\x1b') => in_esc = true,
-            (false, _) => n += 1,
-        }
-    }
-    n
-}
-
-/// `y run` with a coloured key and a dim label.
-fn key(k: &str, label: &str) -> String {
-    format!("{BOLD}{CYAN}{k}{R} {DIM}{label}{R}")
-}
-
-fn hints(run_key: &str) -> String {
-    [
-        key(run_key, "run"),
-        key("r", "refine"),
-        key("?", "explain"),
-        key("c", "copy"),
-        key("⇥", "prompt"),
-        key("q", "quit"),
-    ]
-    .join("  ")
-}
 
 fn title(name: &str, note: &str) {
     println!("\n{DIM}{name}  {GRAY}{note}{R}\n");
 }
 
-/// Where the mascot goes beside the body.
-#[derive(Clone, Copy)]
-enum At {
-    /// A fixed column from the start of the body text.
-    Column(usize),
-    /// A few columns past the longest body row.
-    NearText,
+fn proposal(command: &str, warnings: &[&str], placeholders: &[&str]) -> Proposal {
+    Proposal {
+        command: command.into(),
+        explanation: "removes the build directory and everything in it".into(),
+        warnings: warnings.iter().map(|s| s.to_string()).collect(),
+        placeholders: placeholders.iter().map(|s| s.to_string()).collect(),
+    }
 }
 
-/// Four rows: command, badge and warnings, a blank, hints. `mascot` is
-/// drawn beside the body with its top row on body row `top`.
-fn gutter(l: &Look, mascot: Option<(&[&str], usize, At)>) {
-    let bar = format!(" {}▌{R} ", l.badge_colour);
-    let mut notes: Vec<String> = vec![format!("{}{}{R}", l.badge_colour, l.badge)];
-    notes.extend(l.warnings.iter().map(|w| format!("{YELLOW}{w}{R}")));
-    let rows = [
-        format!("{BOLD}{}{R}", l.command),
-        notes.join(&format!("{GRAY} · {R}")),
-        String::new(),
-        hints(l.run_key),
-    ];
-    let col = match mascot {
-        Some((_, _, At::Column(c))) => c,
-        Some((_, _, At::NearText)) => rows.iter().map(|r| width(r)).max().unwrap_or(0) + 3,
-        None => 0,
-    };
-    for (i, row) in rows.iter().enumerate() {
-        let tail = mascot
-            .and_then(|(m, top, _)| i.checked_sub(top).and_then(|j| m.get(j)))
-            .map(|s| format!("{MAGENTA}{s}{R}"));
-        match tail {
-            Some(t) => {
-                let gap = col.saturating_sub(width(row));
-                println!("{bar}{row}{}{t}", " ".repeat(gap));
-            }
-            None => println!("{bar}{row}"),
-        }
+/// Lines the menu writes after a keypress, as `menu` would, for a state the
+/// gallery cannot reach without a keyboard.
+fn after(lines: &[&str]) {
+    for l in lines {
+        println!("   {DIM}{l}{R}");
     }
+}
+
+fn states() {
+    let st = Style::new(true);
+    let rm = proposal("rm -rf build", &["destructive"], &[]);
+    let sudo = proposal("sudo rm -rf /var/log/old", &["destructive", "needs root"], &[]);
+
+    title("read-only", "Enter runs");
+    print!("{}", render(&proposal("ls -la ~/Movies | sort -k5 -n", &[], &[]), Some(Tier::Read), st));
+
+    title("writes locally", "Enter runs, yellow bar");
+    print!("{}", render(&proposal("mkdir -p build/out", &[], &[]), Some(Tier::WriteLocal), st));
+
+    title("write-wide", "needs y");
+    print!("{}", render(&rm, Some(Tier::WriteWide), st));
+
+    title("privileged", "needs y then a typed yes; red bar");
+    print!("{}", render(&sudo, Some(Tier::Privileged), st));
+
+    title("unknown", "no parser yet: rounds up to y");
+    print!("{}", render(&rm, None, st));
+
+    title("placeholders", "Enter hands to the prompt; the fill-in row lists the gaps");
+    print!("{}", render(&proposal("ssh <user>@<host>", &[], &["user", "host"]), None, st));
+
+    title("after ?", "the explanation, indented under the body");
+    print!("{}", render(&rm, None, st));
+    println!("   removes the build directory and everything in it");
+
+    title("after Enter on an unknown tier", "the refusal is dim");
+    print!("{}", render(&rm, None, st));
+    after(&["this command needs y to run"]);
+
+    title("privileged, y then a wrong answer", "prompt, then the refusal");
+    print!("{}", render(&sudo, Some(Tier::Privileged), st));
+    after(&["type yes to run: no", "not run"]);
+
+    title("after r", "the refine prompt");
+    print!("{}", render(&rm, None, st));
+    after(&["refine: "]);
+
+    title("long command", "wraps at the terminal edge, the bar does not follow");
+    let long = proposal(
+        "find . -name '*.log' -mtime +30 -not -path './node_modules/*' -not -path './target/*' -print0 | xargs -0 rm -v",
+        &["deletes files older than 30 days"],
+        &[],
+    );
+    print!("{}", render(&long, Some(Tier::WriteLocal), st));
+
+    title("no colour", "NO_COLOR or TERM=dumb: the same rows, plain");
+    print!("{}", render(&sudo, Some(Tier::Privileged), Style::new(false)));
+    println!();
 }
 
 /// Mascot candidates: a name and two or three rows, each at most six wide.
 const MASCOTS: &[(&str, &[&str])] = &[
-    // Hands
     ("current", &["◔ ◔", "m  m"]),
     ("knuckles", &["◔ ◔", "n  n"]),
     ("paws", &["◔ ◔", "ω  ω"]),
     ("tiny hands", &["◔ ◔", "w  w"]),
     ("gripping", &["◔ ◔", "╯  ╰"]),
     ("elbows", &["◔ ◔", "┘  └"]),
-    // Mouths
     ("smile", &["◔ ◔", " ‿ "]),
     ("cat", &["◕ ◕", " ω "]),
     ("hmm", &["◔ ◔", " ─ "]),
     ("oh", &["◉ ◉", " o "]),
     ("frown", &["ಠ ಠ", " ︵ "]),
     ("content", &["◠ ◠", " ᵕ "]),
-    // Ears and brows
     ("ears", &["∩ ∩", "◔ ◔"]),
     ("bear", &["ʕ◔ ◔ʔ", "  ω"]),
     ("brows", &["︿ ︿", "◔ ◔"]),
     ("antenna", &[" ╻", "◔ ◔"]),
     ("horns", &["╻   ╻", " ◔ ◔"]),
     ("hood", &["╭───╮", " ◔ ◔"]),
-    // Bodies
     ("ghost", &["╭◔ ◔╮", "╰┬┬┬╯"]),
     ("blob", &["╭───╮", "│◔ ◔│", "╰───╯"]),
     ("peeker", &["╭───╮", "│◔ ◔│", "m   m"]),
     ("robot", &["┌───┐", "│◔ ◔│", "└┬─┬┘"]),
     ("sprout", &["  ❀", "◔ ◔", "m  m"]),
     ("tophat", &["▗▄▄▖", "◔ ◔", "m  m"]),
-    // One-liners
     ("inline", &["ʘ‿ʘ"]),
     ("cat sit", &["ᓚᘏᗢ"]),
     ("sparkle", &["✦‿✦"]),
@@ -142,7 +122,7 @@ const MASCOTS: &[(&str, &[&str])] = &[
 ];
 
 fn mascots() {
-    title("mascots", "candidates, three or four to a row");
+    title("mascots", "candidates, four to a row");
     const PER_ROW: usize = 4;
     const CELL: usize = 16;
     for group in MASCOTS.chunks(PER_ROW) {
@@ -152,7 +132,7 @@ fn mascots() {
             for (_, r) in group {
                 let s = r.get(i).copied().unwrap_or("");
                 line.push_str(&format!("{MAGENTA}{s}{R}"));
-                line.push_str(&" ".repeat(CELL.saturating_sub(width(s))));
+                line.push_str(&" ".repeat(CELL.saturating_sub(s.chars().count())));
             }
             println!("{line}");
         }
@@ -166,52 +146,8 @@ fn mascots() {
 }
 
 fn main() {
-    if env::args().nth(1).as_deref() == Some("mascots") {
-        mascots();
-        return;
+    match env::args().nth(1).as_deref() {
+        Some("mascots") => mascots(),
+        _ => states(),
     }
-    let read = env::args().nth(1).as_deref() == Some("read");
-    let l = if read {
-        Look {
-            command: "ls -la ~/Movies | sort -k5 -n",
-            badge: "✓ read-only",
-            badge_colour: GREEN,
-            warnings: &[],
-            run_key: "⏎",
-        }
-    } else {
-        Look {
-            command: "rm -rf build",
-            badge: "⚠ risk unknown",
-            badge_colour: YELLOW,
-            warnings: &["destructive"],
-            run_key: "y",
-        }
-    };
-    const GHOST: &[&str] = &["╭◔ ◔╮", "╰┬┬┬╯"];
-    const HORNS: &[&str] = &["╻   ╻", " ◔ ◔"];
-    for (name, m) in [("ghost", GHOST), ("horns", HORNS)] {
-        title(&format!("{name}, top"), "beside the command and badge rows");
-        gutter(&l, Some((m, 0, At::Column(FACE_AT))));
-        title(&format!("{name}, middle"), "beside the badge and blank rows");
-        gutter(&l, Some((m, 1, At::Column(FACE_AT))));
-        title(&format!("{name}, bottom"), "beside the blank and hints rows");
-        gutter(&l, Some((m, 2, At::Column(FACE_AT))));
-        title(&format!("{name}, near text"), "middle rows, a few columns past the longest row");
-        gutter(&l, Some((m, 1, At::NearText)));
-    }
-    title("blank", "no mascot");
-    gutter(&l, None);
-    title("blank, read-only", "no mascot, the other tier");
-    gutter(
-        &Look {
-            command: "ls -la ~/Movies | sort -k5 -n",
-            badge: "✓ read-only",
-            badge_colour: GREEN,
-            warnings: &[],
-            run_key: "⏎",
-        },
-        None,
-    );
-    println!();
 }
