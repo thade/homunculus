@@ -79,7 +79,7 @@ impl Provider for Anthropic {
         ctx: &Context,
         host: &mut dyn Host,
     ) -> Result<Proposal, Error> {
-        let system = prompt::system(ctx, req);
+        let system = prompt::system(ctx);
         let mut messages = vec![json!({"role": "user", "content": prompt::user(req)})];
         let mut lookups = 0;
         let mut nudged = false;

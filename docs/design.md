@@ -118,6 +118,8 @@ The parser alone sees command names; destructiveness often hides in flags, argum
 
 Every request sends a cheap, fixed bundle up front so the common cases need no lookups: cwd, a truncated `ls` of cwd, git branch and dirty state, free disk on cwd's filesystem, host.md, practices.md, and the session. Lookups are for the unusual cases. Built in `src/context.rs`; until host.md exists, the host line is OS, architecture and coreutils flavour, which is enough for the model to pick `stat -f` over `stat -c`.
 
+The prompt runs from stable to volatile, because providers cache on its exact start: tool definitions, instructions, host, practices and installed tools, then cwd, listing, git, disk and session. Per-request rules (`--ro`, the follow-up marker) go in the user message, so there is one system prompt for every kind of request. Anthropic has no `cache_control` yet; llama-server reuses the shared start on its own, which on a Jetson is the difference between 3s and 10s of prompt processing once practices.md is large.
+
 ## Safe lookups
 
 Model may call a `lookup` tool before proposing. Each lookup must parse as read-tier and match an allowlist (`which`, `command -v`, `ls`, `uname`, `<tool> --version`, `ufw status`, …). Limits: 5 lookups, 5s total, output truncated. Shown dimmed as they run.

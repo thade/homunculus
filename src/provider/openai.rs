@@ -242,7 +242,7 @@ impl Provider for OpenAi {
         ctx: &Context,
         host: &mut dyn Host,
     ) -> Result<Proposal, Error> {
-        let system = prompt::system(ctx, req);
+        let system = prompt::system(ctx);
         let user = prompt::user(req);
         if self.json_fallback {
             self.propose_json(system, user, host)
