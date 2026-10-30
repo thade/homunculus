@@ -10,6 +10,7 @@
 mod anthropic;
 mod openai;
 mod prompt;
+mod session;
 
 use std::time::Duration;
 
@@ -21,6 +22,72 @@ use crate::model::{Context, Proposal, Request};
 pub use anthropic::Anthropic;
 pub use openai::OpenAi;
 pub use prompt::refine;
+
+// ---------------------------------------------------------------------------
+// Wire: what differs between formats. The loop (to come) owns the policy —
+// lookups, strikes, nudges — and treats everything below as opaque.
+
+/// One message of the conversation, in the wire's own JSON shape. The loop
+/// stores these and hands them back unchanged; only the wire that made a
+/// message ever reads it.
+pub type Message = Value;
+
+/// One tool call the model made in its turn.
+pub struct Call {
+    /// The server's id for this call, echoed back verbatim with its result.
+    pub id: String,
+    /// `lookup` or `propose`, or something the model made up.
+    pub name: String,
+    /// The tool's input object (`{"command": …}` for lookup, the whole
+    /// proposal for propose), or why it could not be parsed. A parse failure
+    /// stays attached to its call so the loop can report it back by id.
+    pub input: Result<Value, String>,
+}
+
+/// What the model did with its turn. Refusal and truncation are not turns;
+/// `Wire::decode` returns them as `Error`.
+pub enum Turn {
+    /// It called tools. `assistant` is its whole message, to be appended to
+    /// the history as-is (thinking blocks included) before any results.
+    Calls {
+        assistant: Message,
+        calls: Vec<Call>,
+    },
+    /// It answered in text without calling a tool.
+    Text { assistant: Message },
+}
+
+/// The outcome of running one call, to send back.
+pub struct ToolResult {
+    pub id: String,
+    pub content: String,
+    pub is_error: bool,
+}
+
+/// One outgoing HTTP request, ready for `Transport::post`.
+pub struct HttpRequest {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Value,
+}
+
+/// A wire format: Anthropic Messages, OpenAI chat completions, or the plain
+/// JSON reply protocol. Stateless; everything it needs is set at construction.
+pub trait Wire {
+    /// The request for the next turn, `extra` already merged into the body.
+    fn request(&self, system: &str, history: &[Message]) -> HttpRequest;
+
+    /// Read the model's turn out of a reply body.
+    fn decode(&self, reply: &Value) -> Result<Turn, Error>;
+
+    /// Messages to append after the turn's calls have run, in order. One
+    /// result per call; the wire chooses the grouping (Anthropic puts them
+    /// all in one user message, OpenAI sends one `tool` message each).
+    fn results(&self, results: Vec<ToolResult>) -> Vec<Message>;
+
+    /// A plain user message, for the nudge.
+    fn user(&self, text: &str) -> Message;
+}
 
 /// What the binary gives the provider for the duration of one request.
 pub trait Host {
