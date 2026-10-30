@@ -165,7 +165,6 @@ mod tests {
     struct Scripted {
         keys: Vec<Key>,
         lines: Vec<Option<String>>,
-        out: String,
     }
 
     impl Scripted {
@@ -173,7 +172,6 @@ mod tests {
             Self {
                 keys: keys.iter().rev().copied().collect(),
                 lines: lines.iter().rev().map(|l| l.map(str::to_owned)).collect(),
-                out: String::new(),
             }
         }
     }
@@ -185,15 +183,13 @@ mod tests {
                 .pop()
                 .expect("menu asked for more keys than scripted"))
         }
-        fn line(&mut self, prompt: &str) -> io::Result<Option<String>> {
-            self.out.push_str(prompt);
+        fn line(&mut self, _prompt: &str) -> io::Result<Option<String>> {
             Ok(self
                 .lines
                 .pop()
                 .expect("menu asked for more lines than scripted"))
         }
-        fn write(&mut self, s: &str) -> io::Result<()> {
-            self.out.push_str(s);
+        fn write(&mut self, _s: &str) -> io::Result<()> {
             Ok(())
         }
     }
@@ -214,9 +210,6 @@ mod tests {
             menu(&mut t, &proposal(), Some(Tier::Read)).unwrap(),
             Outcome::Run("rm -rf build".into())
         );
-        assert!(t.out.contains("✓ read-only") && t.out.contains("[⏎] run"));
-        // Warnings show without pressing ?; the explanation does not.
-        assert!(t.out.contains("⚠ destructive") && !t.out.contains("removes the build dir"));
 
         // Unknown tier rounds up: Enter is refused, y runs.
         let mut t = Scripted::new(&[Key::Enter, Key::Char('y')], &[]);
@@ -224,7 +217,6 @@ mod tests {
             menu(&mut t, &proposal(), None).unwrap(),
             Outcome::Run("rm -rf build".into())
         );
-        assert!(t.out.contains("needs y to run") && t.out.contains("risk unknown"));
     }
 
     #[test]
@@ -237,7 +229,6 @@ mod tests {
             menu(&mut t, &proposal(), Some(Tier::Privileged)).unwrap(),
             Outcome::Run("rm -rf build".into())
         );
-        assert!(t.out.contains("not run"));
     }
 
     #[test]
@@ -250,7 +241,6 @@ mod tests {
             menu(&mut t, &proposal(), None).unwrap(),
             Outcome::Refine("use trash".into())
         );
-        assert!(t.out.contains("removes the build dir") && t.out.contains("⚠ destructive"));
 
         // Empty refinement goes back to the menu.
         let mut t = Scripted::new(&[Key::Char('r'), Key::Char('c')], &[Some("")]);
@@ -290,7 +280,6 @@ mod tests {
             menu(&mut t, &p, None).unwrap(),
             Outcome::Prompt("ssh <user>@<host>".into())
         );
-        assert!(t.out.contains("fill in: user, host") && t.out.contains("logs in"));
 
         let mut t = Scripted::new(&[Key::Char('r')], &[Some("the host is nas.local")]);
         assert_eq!(

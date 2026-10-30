@@ -22,10 +22,10 @@ set fake {HM_FAKE_PROPOSAL='{"command":"echo PTYOK","explanation":"prints a mark
 spawn sh
 need "$ "
 
-# Menu renders with the warning; ? explains; q quits.
+# Menu shows the proposal; ? explains; q quits. Syncs on proposal content
+# only, never on layout, so the look can change without touching this.
 send "$fake $hm say hi\r"
 need "a warning"
-need {[y] run}
 send "?"
 need "prints a marker"
 send "q"
@@ -37,7 +37,7 @@ need "ECHO_RESTORED"
 
 # y runs the command on the inherited terminal.
 send "$fake $hm say hi\r"
-need {[y] run}
+need "a warning"
 send "y"
 need "PTYOK"
 need "$ "
