@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
@@ -5,7 +6,7 @@ use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 use homunculus::config::Confirm;
 use homunculus::model::Request;
 use homunculus::provider::{Event, Host};
-use homunculus::ui::{INDENT, Outcome, Style, Terminal, Tty, body, menu};
+use homunculus::ui::{Outcome, Style, Terminal, Tty, body, display, menu, note};
 use homunculus::{config, context, provider, run};
 
 #[derive(Parser)]
@@ -73,6 +74,16 @@ impl Host for CliHost {
     }
 }
 
+/// The command on stdout: raw for a pipe, which wants the bytes, and escaped
+/// for a person at a terminal, as the menu shows it.
+fn print_command(cmd: &str) {
+    if std::io::stdout().is_terminal() {
+        println!("{}", display(cmd));
+    } else {
+        println!("{cmd}");
+    }
+}
+
 fn main() -> ExitCode {
     match main_inner() {
         Ok(code) => code,
@@ -135,19 +146,26 @@ fn main_inner() -> anyhow::Result<ExitCode> {
         eprintln!("hm: {:.2}s to input", started.elapsed().as_secs_f64());
     }
     let Some(mut tty) = tty else {
-        println!("{}", proposal.command);
-        // No terminal to show the menu on, but still a human may be reading stderr.
-        if !cli.print_only && !proposal.placeholders.is_empty() {
-            eprintln!("  fill in: {}", proposal.placeholders.join(", "));
+        print_command(&proposal.command);
+        // No terminal to show the menu on, but a person may be reading stderr:
+        // the warnings and the gaps go there, escaped like everything the
+        // model wrote.
+        if !cli.print_only {
+            for w in &proposal.warnings {
+                eprintln!("  ⚠ {}", display(w));
+            }
+            if !proposal.placeholders.is_empty() {
+                eprintln!("  fill in: {}", display(&proposal.placeholders.join(", ")));
+            }
         }
         return Ok(ExitCode::SUCCESS);
     };
 
+    let st = Style::new(tty.colour());
     loop {
         // No parser yet, so the tier is unknown and the menu rounds up.
         let outcome = if cfg.confirm == Confirm::Prompt {
             // No keys to press, but the proposal is shown the same way.
-            let st = Style::new(tty.colour());
             tty.write(&body(&proposal, None, st, tty.width()))?;
             Outcome::Prompt(proposal.command.clone())
         } else {
@@ -161,12 +179,15 @@ fn main_inner() -> anyhow::Result<ExitCode> {
             }
             Outcome::Prompt(cmd) | Outcome::Copy(cmd) => {
                 match run::copy(&cmd) {
-                    Ok(tool) => tty.write(&format!(
-                        "{INDENT}copied to the clipboard with {tool}; no shell hook yet, so paste to run\n"
-                    ))?,
+                    Ok(tool) => {
+                        let said = format!(
+                            "copied to the clipboard with {tool}; no shell hook yet, so paste to run"
+                        );
+                        tty.write(&(note(st, &said) + "\n"))?;
+                    }
                     Err(e) => {
-                        println!("{cmd}");
-                        tty.write(&format!("{INDENT}{e}\n"))?;
+                        print_command(&cmd);
+                        tty.write(&(note(st, &e.to_string()) + "\n"))?;
                     }
                 }
                 return Ok(ExitCode::SUCCESS);

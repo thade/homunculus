@@ -3,7 +3,8 @@
 use std::fmt::Write as _;
 use std::io;
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::model::{Proposal, Tier};
 
@@ -128,15 +129,27 @@ fn badge(tier: Option<Tier>) -> &'static str {
     }
 }
 
-/// Control characters and bidi overrides in model text are shown as escapes,
-/// so a filename cannot erase or reorder what the user is confirming. Applies
-/// to the command and to everything else the model wrote: warnings,
-/// placeholders, the explanation.
+/// Control characters, bidi controls and invisible characters in model text
+/// are shown as escapes, so a filename cannot erase, reorder or hide part of
+/// what the user is confirming: a zero-width character inside a path looks
+/// like nothing on screen but names a different file. Applies to the command
+/// and to everything else the model wrote: warnings, placeholders, the
+/// explanation.
 pub fn display(cmd: &str) -> String {
     let mut out = String::with_capacity(cmd.len());
     for c in cmd.chars() {
         let hide = c.is_control()
-            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            || matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{feff}'
+            );
         if hide {
             let _ = write!(out, "\\u{{{:x}}}", c as u32);
         } else {
@@ -148,7 +161,7 @@ pub fn display(cmd: &str) -> String {
 
 /// Lines written after the menu (the explanation, prompts, refusals) are
 /// indented to sit under the body text, past the gutter bar.
-pub const INDENT: &str = "   ";
+const INDENT: &str = "   ";
 
 /// The gutter is those same columns: a space, the bar, a space.
 const GUTTER: usize = INDENT.len();
@@ -157,48 +170,100 @@ const GUTTER: usize = INDENT.len();
 /// that wraps reads as one row and not as two.
 const HANG: usize = 2;
 
+/// Marks a line that ends inside a word, so a path cut in two cannot pass
+/// for two arguments. Dim, and not a character a command would contain.
+const CUT: &str = "↩";
+
 /// Columns a string takes on screen. Wide glyphs count two; the badge signs
 /// are counted as one, which some terminal fonts draw as two.
 fn cols(s: &str) -> usize {
     s.width()
 }
 
+/// Prose from the model, with its own line breaks and tabs folded to spaces
+/// so the wrap decides the layout and `display` does not show them as
+/// escapes. Commands are never folded: they are shown as written.
+fn prose(s: &str) -> String {
+    display(&s.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// One line of wrapped text. `cut` says it ends inside a word, and the
+/// caller draws the mark.
+#[derive(Debug, PartialEq, Eq)]
+struct Piece {
+    text: String,
+    cut: bool,
+}
+
+struct Wrapper {
+    pieces: Vec<Piece>,
+    line: String,
+    used: usize,
+    room: usize,
+    rest: usize,
+}
+
+impl Wrapper {
+    fn flush(&mut self, cut: bool) {
+        self.pieces.push(Piece {
+            text: std::mem::take(&mut self.line),
+            cut,
+        });
+        self.used = 0;
+        self.room = self.rest;
+    }
+}
+
 /// Breaks `s` into pieces: the first at most `first` columns wide, the rest
 /// at most `rest`. Breaks fall at spaces where they can; a word wider than a
-/// whole line is cut where it stands. A space at a break is dropped and
-/// nothing is ever added, so the pieces of a cut word glue back together as
-/// written: this is the command the user is confirming.
-fn wrap(s: &str, first: usize, rest: usize) -> Vec<String> {
-    let rest = rest.max(1);
-    let mut room = first.max(1);
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    let mut used = 0;
+/// whole line is cut where it stands, leaving a column for the cut mark. A
+/// space at a break is dropped and nothing is ever added, so the pieces of
+/// a cut word glue back together as written: this is the command the user
+/// is confirming. Widths are by grapheme, so an emoji with a variation
+/// selector counts as the two columns it takes.
+fn wrap(s: &str, first: usize, rest: usize) -> Vec<Piece> {
+    let mut w = Wrapper {
+        pieces: Vec::new(),
+        line: String::new(),
+        used: 0,
+        room: first.max(1),
+        rest: rest.max(1),
+    };
     for word in s.split(' ') {
-        if used > 0 {
-            let w = cols(word);
-            if used + 1 + w > room && w <= rest {
-                lines.push(std::mem::take(&mut line));
-                used = 0;
-                room = rest;
+        let graphemes: Vec<(&str, usize)> = word.graphemes(true).map(|g| (g, cols(g))).collect();
+        let mut left: usize = graphemes.iter().map(|(_, gw)| gw).sum();
+        if w.used > 0 {
+            // A word that fits on a fresh line but not here starts one. One
+            // wider than any line is cut where it stands, given room for a
+            // space, a glyph and the mark; otherwise it too starts a line.
+            if w.used + 1 + left > w.room && (left <= w.rest || w.used + 3 > w.room) {
+                w.flush(false);
             } else {
-                line.push(' ');
-                used += 1;
+                w.line.push(' ');
+                w.used += 1;
             }
         }
-        for c in word.chars() {
-            let cw = c.width().unwrap_or(0);
-            if used > 0 && used + cw > room {
-                lines.push(std::mem::take(&mut line));
-                used = 0;
-                room = rest;
+        for (placed, &(g, gw)) in graphemes.iter().enumerate() {
+            // The rest of the word fits on this line: no mark needed.
+            let limit = if w.used + left <= w.room {
+                w.room
+            } else {
+                w.room.saturating_sub(1).max(1)
+            };
+            if w.used > 0 && w.used + gw > limit {
+                let cut = placed > 0;
+                if !cut && w.line.ends_with(' ') {
+                    w.line.pop();
+                }
+                w.flush(cut);
             }
-            line.push(c);
-            used += cw;
+            w.line.push_str(g);
+            w.used += gw;
+            left -= gw;
         }
     }
-    lines.push(line);
-    lines
+    w.flush(false);
+    w.pieces
 }
 
 /// Packs items of the given widths into lines at most `room` wide, `gap`
@@ -219,16 +284,27 @@ fn pack(widths: &[usize], gap: usize, room: usize) -> Vec<Vec<usize>> {
     lines
 }
 
-/// One row under the bar: escaped, wrapped to `room` with the hanging indent
-/// on continuation lines, each line painted and prefixed.
-fn row(out: &mut String, bar: &str, text: &str, room: usize, paint: &dyn Fn(&str) -> String) {
-    let pieces = wrap(&display(text), room, room.saturating_sub(HANG));
+/// One row under the bar: `text`, already through `display` or `prose`,
+/// wrapped to `room` with the hanging indent on continuation lines, each
+/// line painted and prefixed, and a cut word marked.
+fn row(
+    out: &mut String,
+    st: Style,
+    bar: &str,
+    text: &str,
+    room: usize,
+    paint: &dyn Fn(&str) -> String,
+) {
+    let pieces = wrap(text, room, room.saturating_sub(HANG));
     for (i, piece) in pieces.iter().enumerate() {
         out.push_str(bar);
         if i > 0 {
             out.push_str(&" ".repeat(HANG));
         }
-        out.push_str(&paint(piece));
+        out.push_str(&paint(&piece.text));
+        if piece.cut {
+            out.push_str(&st.dim(CUT));
+        }
         out.push('\n');
     }
 }
@@ -238,22 +314,25 @@ fn bar(tier: Option<Tier>, st: Style) -> String {
 }
 
 /// The proposal itself: the command, the badge, a row per warning, and the
-/// placeholders if any, each under the bar. This is what every path that
-/// shows a proposal draws, with or without the menu's keys after it.
+/// placeholders if any, each under the bar. Every path that shows a proposal
+/// on a terminal draws this, with or without the menu's keys after it.
 pub fn body(p: &Proposal, tier: Option<Tier>, st: Style, width: usize) -> String {
     let bar = bar(tier, st);
     let room = width.saturating_sub(GUTTER).max(1);
     let mut s = String::new();
-    row(&mut s, &bar, &p.command, room, &|t| st.bold(t));
-    row(&mut s, &bar, badge(tier), room, &|t| st.tier(tier, t));
+    row(&mut s, st, &bar, &display(&p.command), room, &|t| {
+        st.bold(t)
+    });
+    row(&mut s, st, &bar, badge(tier), room, &|t| st.tier(tier, t));
     // The model's warnings are safety notes: always on screen, not behind `?`.
     // They tend to be sentences, so each gets its own row under the badge.
     for w in &p.warnings {
-        row(&mut s, &bar, &format!("⚠ {w}"), room, &|t| st.yellow(t));
+        let text = format!("⚠ {}", prose(w));
+        row(&mut s, st, &bar, &text, room, &|t| st.yellow(t));
     }
     if !p.placeholders.is_empty() {
-        let fill = format!("fill in: {}", p.placeholders.join(", "));
-        row(&mut s, &bar, &fill, room, &|t| st.dim(t));
+        let fill = format!("fill in: {}", prose(&p.placeholders.join(", ")));
+        row(&mut s, st, &bar, &fill, room, &|t| st.dim(t));
     }
     s
 }
@@ -297,13 +376,17 @@ pub fn render(p: &Proposal, tier: Option<Tier>, st: Style, width: usize) -> Stri
     s
 }
 
-/// The explanation, indented under the body and wrapped like it.
+/// The explanation, indented under the body and wrapped like it. Prose, so
+/// its own line breaks are folded; the wrap lays it out.
 pub fn explain(p: &Proposal, width: usize) -> String {
     let room = width.saturating_sub(GUTTER).max(1);
     let mut s = String::new();
-    for piece in wrap(&display(&p.explanation), room, room) {
+    for piece in wrap(&prose(&p.explanation), room, room) {
         s.push_str(INDENT);
-        s.push_str(&piece);
+        s.push_str(&piece.text);
+        if piece.cut {
+            s.push_str(CUT);
+        }
         s.push('\n');
     }
     s
@@ -516,10 +599,19 @@ mod tests {
 
     #[test]
     fn the_run_hint_matches_the_tier() {
-        assert!(plain(&proposal(), Some(Tier::Read)).contains("⏎ run"));
-        let unknown = plain(&proposal(), None);
-        assert!(unknown.contains("y run") && !unknown.contains("⏎ run"));
-        assert!(plain(&proposal(), Some(Tier::Privileged)).contains("type yes"));
+        let hint = |tier| {
+            let out = plain(&proposal(), tier);
+            let enter = out.contains("⏎ run");
+            let y = out.contains("y run") && !out.contains("y run (type yes)");
+            let yes = out.contains("y run (type yes)");
+            assert_eq!(enter as u8 + y as u8 + yes as u8, 1, "{tier:?}: {out}");
+            (enter, y, yes)
+        };
+        assert_eq!(hint(Some(Tier::Read)), (true, false, false));
+        assert_eq!(hint(Some(Tier::WriteLocal)), (true, false, false));
+        assert_eq!(hint(Some(Tier::WriteWide)), (false, true, false));
+        assert_eq!(hint(Some(Tier::Privileged)), (false, false, true));
+        assert_eq!(hint(None), (false, true, false));
 
         let p = Proposal {
             placeholders: vec!["host".into()],
@@ -543,23 +635,84 @@ mod tests {
     }
 
     #[test]
-    fn wrap_breaks_at_spaces_and_cuts_long_words_without_adding_any() {
-        assert_eq!(wrap("one two three", 7, 7), ["one two", "three"]);
-        assert_eq!(wrap("abcdefghij", 4, 4), ["abcd", "efgh", "ij"]);
-        assert_eq!(wrap("", 5, 5), [""]);
-        assert_eq!(wrap("fits", 5, 5), ["fits"]);
-        assert_eq!(wrap("a b", 1, 1), ["a", "b"]);
+    fn prose_folds_its_own_line_breaks_and_commands_keep_theirs() {
+        let p = Proposal {
+            command: "echo a\tb".into(),
+            explanation: "First line.\nSecond line.\tTabbed.".into(),
+            warnings: vec!["one\ntwo".into()],
+            ..proposal()
+        };
+        let out = plain(&p, None) + &explain(&p, 80);
+        assert!(out.contains("First line. Second line. Tabbed."));
+        assert!(out.contains("one two"));
+        assert!(!out.contains("\\u{a}"));
+        // The tab in the command is shown as what it is.
+        assert!(out.contains("echo a\\u{9}b"));
+    }
+
+    /// The texts of the pieces, for the cases where no word is cut.
+    fn texts(s: &str, first: usize, rest: usize) -> Vec<String> {
+        wrap(s, first, rest)
+            .into_iter()
+            .inspect(|p| assert!(!p.cut, "{p:?} is marked cut"))
+            .map(|p| p.text)
+            .collect()
+    }
+
+    /// Every piece fits its line, counting the mark on a cut one.
+    fn fits(pieces: &[Piece], first: usize, rest: usize) {
+        for (i, p) in pieces.iter().enumerate() {
+            let room = if i == 0 { first } else { rest };
+            let width = cols(&p.text) + usize::from(p.cut);
+            assert!(width <= room, "{p:?} is {width} wide in {room}");
+        }
+    }
+
+    #[test]
+    fn wrap_breaks_at_spaces() {
+        assert_eq!(texts("one two three", 7, 7), ["one two", "three"]);
+        assert_eq!(texts("", 5, 5), [""]);
+        assert_eq!(texts("fits", 5, 5), ["fits"]);
+        assert_eq!(texts("a b", 1, 1), ["a", "b"]);
         // Continuation lines may be narrower than the first.
-        assert_eq!(wrap("one two three", 7, 5), ["one two", "three"]);
+        assert_eq!(texts("one two three", 7, 5), ["one two", "three"]);
         // Wide glyphs count two columns.
-        assert_eq!(wrap("日本語 テスト", 6, 6), ["日本語", "テスト"]);
+        assert_eq!(texts("日本語 テスト", 6, 6), ["日本語", "テスト"]);
+    }
+
+    #[test]
+    fn wrap_cuts_long_words_marked_and_without_adding_anything() {
+        let pieces = wrap("abcdefghij", 4, 4);
+        assert_eq!(
+            pieces
+                .iter()
+                .map(|p| (p.text.as_str(), p.cut))
+                .collect::<Vec<_>>(),
+            [("abc", true), ("def", true), ("ghij", false)]
+        );
 
         // A cut word gains no space: the pieces glue back to what was written.
         let url = "curl https://example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let pieces = wrap(url, 20, 18);
-        assert_eq!(pieces.concat(), url);
-        assert!(cols(&pieces[0]) <= 20);
-        assert!(pieces[1..].iter().all(|p| cols(p) <= 18));
+        let glued: String = pieces.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(glued, url);
+        assert!(pieces[0].cut);
+        fits(&pieces, 20, 18);
+
+        // A full line followed by a word wider than any line: no space is
+        // pushed past the edge, the word starts the next line.
+        let full = format!("{} {}", "a".repeat(77), "b".repeat(90));
+        let pieces = wrap(&full, 77, 75);
+        assert_eq!(pieces[0].text, "a".repeat(77));
+        assert!(!pieces[0].cut);
+        fits(&pieces, 77, 75);
+
+        // An emoji with a variation selector is one grapheme two columns wide.
+        let signs = "⚠️".repeat(30);
+        let pieces = wrap(&signs, 37, 37);
+        fits(&pieces, 37, 37);
+        let glued: String = pieces.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(glued, signs);
     }
 
     #[test]
@@ -589,8 +742,16 @@ mod tests {
     }
 
     #[test]
-    fn display_escapes_control_and_bidi() {
+    fn display_escapes_control_bidi_and_invisible() {
         assert_eq!(display("ls \u{1b}[2K\u{202e}x"), "ls \\u{1b}[2K\\u{202e}x");
         assert_eq!(display("ls 'kéynote 2024.mov'"), "ls 'kéynote 2024.mov'");
+        for c in [
+            '\u{061c}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2028}', '\u{2029}', '\u{2060}',
+            '\u{feff}',
+        ] {
+            let shown = display(&format!("a{c}b"));
+            assert!(!shown.contains(c), "{c:?} passed through");
+            assert_eq!(shown, format!("a\\u{{{:x}}}b", c as u32));
+        }
     }
 }

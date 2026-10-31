@@ -44,6 +44,17 @@ need "$ "
 send "stty -a | grep -q ' echo ' && echo ECHO_RESTORED_2\r"
 need "ECHO_RESTORED_2"
 
+# confirm = "prompt": no keys, but the proposal is still drawn, warnings and
+# all, and the binary returns to the shell on its own.
+set cfg [exec mktemp]
+exec sh -c "echo 'confirm = \"prompt\"' > $cfg"
+send "HM_CONFIG=$cfg $fake $hm say hi\r"
+need "a warning"
+need "$ "
+send "stty -a | grep -q ' echo ' && echo ECHO_RESTORED_3\r"
+need "ECHO_RESTORED_3"
+exec rm -f $cfg
+
 send "exit\r"
 expect eof
 EOF

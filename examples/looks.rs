@@ -144,6 +144,17 @@ fn states() {
     );
     print!("{}", render(&long, Some(Tier::WriteLocal), st, 48));
 
+    title(
+        "cut word",
+        "48 columns: a URL wider than the line is cut, marked, and glues back",
+    );
+    let url = proposal(
+        "curl -fsSL https://releases.example.com/downloads/v2.14.0/installer-linux-x86_64.tar.gz | tar xz",
+        &["runs whatever the archive contains"],
+        &[],
+    );
+    print!("{}", render(&url, None, st, 48));
+
     title("very narrow", "32 columns: the hints go three to a row");
     print!("{}", render(&sudo, Some(Tier::Privileged), st, 32));
 
