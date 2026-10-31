@@ -103,7 +103,7 @@ pub fn propose_schema() -> Value {
         "properties": {
             "command": {"type": "string", "description": "The shell command. Use <angle brackets> for values the user must fill in."},
             "explanation": {"type": "string", "description": "One or two sentences on what it does."},
-            "warnings": {"type": "array", "items": {"type": "string"}, "description": "Anything the user should know before running it. Empty if nothing."},
+            "warnings": {"type": "array", "items": {"type": "string"}, "description": "Consequences the command's text does not show: what it changes, what cannot be undone, anything surprising. The user already sees the command and whether it writes or runs as root, so do not repeat that. Short phrases. Empty if nothing."},
             "placeholders": {"type": "array", "items": {"type": "string"}, "description": "Names of any <placeholders> in the command. Empty if none."}
         },
         "required": ["command", "explanation", "warnings", "placeholders"],
