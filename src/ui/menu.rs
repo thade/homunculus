@@ -120,7 +120,7 @@ fn badge(tier: Option<Tier>) -> &'static str {
         Some(Tier::Read) => "✓ read-only",
         Some(Tier::WriteLocal) => "⚠ writes under this directory",
         Some(Tier::WriteWide) => "⚠ write-wide",
-        Some(Tier::Privileged) => "⛔ privileged",
+        Some(Tier::Privileged) => "‼ privileged",
         None => "⚠ risk unknown (no parser yet)",
     }
 }
