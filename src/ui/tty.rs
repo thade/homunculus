@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, read};
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, size};
 
 use super::menu::{Key, Terminal};
 
@@ -94,5 +94,14 @@ impl Terminal for Tty {
 
     fn colour(&self) -> bool {
         self.colour
+    }
+
+    /// Asked at each render, so a resize between proposals is honoured. A
+    /// terminal that will not say gets the classic 80.
+    fn width(&self) -> usize {
+        match size() {
+            Ok((c, _)) if c > 0 => usize::from(c),
+            _ => 80,
+        }
     }
 }

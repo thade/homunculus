@@ -11,6 +11,19 @@ use std::env;
 use homunculus::model::{Proposal, Tier};
 use homunculus::ui::{Style, render};
 
+/// The terminal's width, or 80 when it will not say.
+fn width() -> usize {
+    match crossterm::terminal::size() {
+        Ok((c, _)) if c > 0 => usize::from(c),
+        _ => 80,
+    }
+}
+
+/// `render` at the terminal's width.
+fn render_(p: &Proposal, tier: Option<Tier>, st: Style) -> String {
+    render(p, tier, st, width())
+}
+
 const R: &str = "\x1b[0m";
 const DIM: &str = "\x1b[2m";
 const GRAY: &str = "\x1b[90m";
@@ -43,49 +56,55 @@ fn states() {
     let sudo = proposal("sudo rm -rf /var/log/old", &["destructive", "needs root"], &[]);
 
     title("read-only", "Enter runs");
-    print!("{}", render(&proposal("ls -la ~/Movies | sort -k5 -n", &[], &[]), Some(Tier::Read), st));
+    print!("{}", render_(&proposal("ls -la ~/Movies | sort -k5 -n", &[], &[]), Some(Tier::Read), st));
 
     title("writes locally", "Enter runs, yellow bar");
-    print!("{}", render(&proposal("mkdir -p build/out", &[], &[]), Some(Tier::WriteLocal), st));
+    print!("{}", render_(&proposal("mkdir -p build/out", &[], &[]), Some(Tier::WriteLocal), st));
 
     title("write-wide", "needs y");
-    print!("{}", render(&rm, Some(Tier::WriteWide), st));
+    print!("{}", render_(&rm, Some(Tier::WriteWide), st));
 
     title("privileged", "needs y then a typed yes; red bar");
-    print!("{}", render(&sudo, Some(Tier::Privileged), st));
+    print!("{}", render_(&sudo, Some(Tier::Privileged), st));
 
     title("unknown", "no parser yet: rounds up to y");
-    print!("{}", render(&rm, None, st));
+    print!("{}", render_(&rm, None, st));
 
     title("placeholders", "Enter hands to the prompt; the fill-in row lists the gaps");
-    print!("{}", render(&proposal("ssh <user>@<host>", &[], &["user", "host"]), None, st));
+    print!("{}", render_(&proposal("ssh <user>@<host>", &[], &["user", "host"]), None, st));
 
     title("after ?", "the explanation, indented under the body");
-    print!("{}", render(&rm, None, st));
+    print!("{}", render_(&rm, None, st));
     println!("   removes the build directory and everything in it");
 
     title("after Enter on an unknown tier", "the refusal is dim");
-    print!("{}", render(&rm, None, st));
+    print!("{}", render_(&rm, None, st));
     after(&["this command needs y to run"]);
 
     title("privileged, y then a wrong answer", "prompt, then the refusal");
-    print!("{}", render(&sudo, Some(Tier::Privileged), st));
+    print!("{}", render_(&sudo, Some(Tier::Privileged), st));
     after(&["type yes to run: no", "not run"]);
 
     title("after r", "the refine prompt");
-    print!("{}", render(&rm, None, st));
+    print!("{}", render_(&rm, None, st));
     after(&["refine: "]);
 
-    title("long command", "wraps at the terminal edge, the bar does not follow");
+    title("long command", "wrapped at the terminal's width, the bar follows");
     let long = proposal(
         "find . -name '*.log' -mtime +30 -not -path './node_modules/*' -not -path './target/*' -print0 | xargs -0 rm -v",
-        &["deletes files older than 30 days"],
+        &["deletes files older than 30 days, which cannot be undone without a backup"],
         &[],
     );
-    print!("{}", render(&long, Some(Tier::WriteLocal), st));
+    print!("{}", render_(&long, Some(Tier::WriteLocal), st));
+
+    title("narrow terminal", "the same at 48 columns: hints wrap between keys");
+    print!("{}", render(&long, Some(Tier::WriteLocal), st, 48));
+
+    title("very narrow", "32 columns: the hints go three to a row");
+    print!("{}", render(&sudo, Some(Tier::Privileged), st, 32));
 
     title("no colour", "NO_COLOR or TERM=dumb: the same rows, plain");
-    print!("{}", render(&sudo, Some(Tier::Privileged), Style::new(false)));
+    print!("{}", render_(&sudo, Some(Tier::Privileged), Style::new(false)));
     println!();
 }
 
