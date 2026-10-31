@@ -9,14 +9,11 @@
 use std::env;
 
 use homunculus::model::{Proposal, Tier};
-use homunculus::ui::{Style, render};
+use homunculus::ui::{Style, Terminal, Tty, explain, note, render};
 
-/// The terminal's width, or 80 when it will not say.
+/// The terminal's width, as the real menu would ask for it.
 fn width() -> usize {
-    match crossterm::terminal::size() {
-        Ok((c, _)) if c > 0 => usize::from(c),
-        _ => 80,
-    }
+    Tty::open().map_or(80, |t| t.width())
 }
 
 /// `render` at the terminal's width.
@@ -42,24 +39,43 @@ fn proposal(command: &str, warnings: &[&str], placeholders: &[&str]) -> Proposal
     }
 }
 
-/// Lines the menu writes after a keypress, as `menu` would, for a state the
-/// gallery cannot reach without a keyboard.
+/// Lines the menu writes after a keypress, through the menu's own `note`,
+/// for a state the gallery cannot reach without a keyboard. The words are
+/// retyped here; the indent and style are not.
 fn after(lines: &[&str]) {
     for l in lines {
-        println!("   {DIM}{l}{R}");
+        println!("{}", note(Style::new(true), l));
     }
 }
 
 fn states() {
     let st = Style::new(true);
     let rm = proposal("rm -rf build", &["destructive"], &[]);
-    let sudo = proposal("sudo rm -rf /var/log/old", &["destructive", "needs root"], &[]);
+    let sudo = proposal(
+        "sudo rm -rf /var/log/old",
+        &["destructive", "needs root"],
+        &[],
+    );
 
     title("read-only", "Enter runs");
-    print!("{}", render_(&proposal("ls -la ~/Movies | sort -k5 -n", &[], &[]), Some(Tier::Read), st));
+    print!(
+        "{}",
+        render_(
+            &proposal("ls -la ~/Movies | sort -k5 -n", &[], &[]),
+            Some(Tier::Read),
+            st
+        )
+    );
 
     title("writes locally", "Enter runs, yellow bar");
-    print!("{}", render_(&proposal("mkdir -p build/out", &[], &[]), Some(Tier::WriteLocal), st));
+    print!(
+        "{}",
+        render_(
+            &proposal("mkdir -p build/out", &[], &[]),
+            Some(Tier::WriteLocal),
+            st
+        )
+    );
 
     title("write-wide", "needs y");
     print!("{}", render_(&rm, Some(Tier::WriteWide), st));
@@ -70,18 +86,40 @@ fn states() {
     title("unknown", "no parser yet: rounds up to y");
     print!("{}", render_(&rm, None, st));
 
-    title("placeholders", "Enter hands to the prompt; the fill-in row lists the gaps");
-    print!("{}", render_(&proposal("ssh <user>@<host>", &[], &["user", "host"]), None, st));
+    title(
+        "placeholders",
+        "Enter hands to the prompt; the fill-in row lists the gaps",
+    );
+    print!(
+        "{}",
+        render_(
+            &proposal("ssh <user>@<host>", &[], &["user", "host"]),
+            None,
+            st
+        )
+    );
 
-    title("after ?", "the explanation, indented under the body");
-    print!("{}", render_(&rm, None, st));
-    println!("   removes the build directory and everything in it");
+    title(
+        "after ?",
+        "the explanation, indented under the body and wrapped",
+    );
+    let wordy = Proposal {
+        explanation: "removes the build directory and everything in it, which the next build \
+                      recreates from scratch; nothing under version control is touched"
+            .into(),
+        ..rm.clone()
+    };
+    print!("{}", render_(&wordy, None, st));
+    print!("{}", explain(&wordy, width()));
 
     title("after Enter on an unknown tier", "the refusal is dim");
     print!("{}", render_(&rm, None, st));
     after(&["this command needs y to run"]);
 
-    title("privileged, y then a wrong answer", "prompt, then the refusal");
+    title(
+        "privileged, y then a wrong answer",
+        "prompt, then the refusal",
+    );
     print!("{}", render_(&sudo, Some(Tier::Privileged), st));
     after(&["type yes to run: no", "not run"]);
 
@@ -89,7 +127,10 @@ fn states() {
     print!("{}", render_(&rm, None, st));
     after(&["refine: "]);
 
-    title("long command", "wrapped at the terminal's width, the bar follows");
+    title(
+        "long command",
+        "wrapped at the terminal's width, the bar follows",
+    );
     let long = proposal(
         "find . -name '*.log' -mtime +30 -not -path './node_modules/*' -not -path './target/*' -print0 | xargs -0 rm -v",
         &["deletes files older than 30 days, which cannot be undone without a backup"],
@@ -97,14 +138,20 @@ fn states() {
     );
     print!("{}", render_(&long, Some(Tier::WriteLocal), st));
 
-    title("narrow terminal", "the same at 48 columns: hints wrap between keys");
+    title(
+        "narrow terminal",
+        "the same at 48 columns: hints wrap between keys",
+    );
     print!("{}", render(&long, Some(Tier::WriteLocal), st, 48));
 
     title("very narrow", "32 columns: the hints go three to a row");
     print!("{}", render(&sudo, Some(Tier::Privileged), st, 32));
 
     title("no colour", "NO_COLOR or TERM=dumb: the same rows, plain");
-    print!("{}", render_(&sudo, Some(Tier::Privileged), Style::new(false)));
+    print!(
+        "{}",
+        render_(&sudo, Some(Tier::Privileged), Style::new(false))
+    );
     println!();
 }
 

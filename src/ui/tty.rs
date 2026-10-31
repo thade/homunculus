@@ -96,7 +96,7 @@ impl Terminal for Tty {
         self.colour
     }
 
-    /// Asked at each render, so a resize between proposals is honoured. A
+    /// Asked at each draw, so a resize while the menu is open is honoured. A
     /// terminal that will not say gets the classic 80.
     fn width(&self) -> usize {
         match size() {

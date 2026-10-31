@@ -5,8 +5,8 @@ use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 use homunculus::config::Confirm;
 use homunculus::model::Request;
 use homunculus::provider::{Event, Host};
-use homunculus::ui::{Outcome, Terminal, Tty, menu};
-use homunculus::{config, context, provider, run, ui};
+use homunculus::ui::{INDENT, Outcome, Style, Terminal, Tty, body, menu};
+use homunculus::{config, context, provider, run};
 
 #[derive(Parser)]
 #[command(name = "hm", version, about = "LLM-powered shell command assistant.")]
@@ -146,13 +146,9 @@ fn main_inner() -> anyhow::Result<ExitCode> {
     loop {
         // No parser yet, so the tier is unknown and the menu rounds up.
         let outcome = if cfg.confirm == Confirm::Prompt {
-            tty.write(&format!("  {}\n", ui::menu::display(&proposal.command)))?;
-            if !proposal.placeholders.is_empty() {
-                tty.write(&format!(
-                    "  fill in: {}\n",
-                    proposal.placeholders.join(", ")
-                ))?;
-            }
+            // No keys to press, but the proposal is shown the same way.
+            let st = Style::new(tty.colour());
+            tty.write(&body(&proposal, None, st, tty.width()))?;
             Outcome::Prompt(proposal.command.clone())
         } else {
             menu(&mut tty, &proposal, None)?
@@ -165,10 +161,12 @@ fn main_inner() -> anyhow::Result<ExitCode> {
             }
             Outcome::Prompt(cmd) | Outcome::Copy(cmd) => {
                 match run::copy(&cmd) {
-                    Ok(tool) => tty.write(&format!("  copied to the clipboard with {tool}; no shell hook yet, so paste to run\n"))?,
+                    Ok(tool) => tty.write(&format!(
+                        "{INDENT}copied to the clipboard with {tool}; no shell hook yet, so paste to run\n"
+                    ))?,
                     Err(e) => {
                         println!("{cmd}");
-                        tty.write(&format!("  {e}\n"))?;
+                        tty.write(&format!("{INDENT}{e}\n"))?;
                     }
                 }
                 return Ok(ExitCode::SUCCESS);
