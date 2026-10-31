@@ -44,7 +44,7 @@ fn proposal(command: &str, warnings: &[&str], placeholders: &[&str]) -> Proposal
 /// retyped here; the indent and style are not.
 fn after(lines: &[&str]) {
     for l in lines {
-        println!("{}", note(Style::new(true), l));
+        println!("{}", note(Style::new(true), l, width()));
     }
 }
 
@@ -110,7 +110,7 @@ fn states() {
         ..rm.clone()
     };
     print!("{}", render_(&wordy, None, st));
-    print!("{}", explain(&wordy, width()));
+    print!("{}", explain(&wordy, st, width()));
 
     title("after Enter on an unknown tier", "the refusal is dim");
     print!("{}", render_(&rm, None, st));

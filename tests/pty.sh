@@ -18,6 +18,11 @@ proc need {pat} {
     }
 }
 set fake {HM_FAKE_PROPOSAL='{"command":"echo PTYOK","explanation":"prints a marker","warnings":["a warning"]}'}
+# A command with a control character in it, for the raw-or-escaped split.
+set ctl {HM_FAKE_PROPOSAL='{"command":"echo CTL\u001b[2KEND","explanation":"","warnings":[]}'}
+# The temp config for the prompt case; removed however the script ends.
+set cfg [exec mktemp]
+exit -onexit {exec rm -f $cfg}
 
 spawn sh
 need "$ "
@@ -45,15 +50,26 @@ send "stty -a | grep -q ' echo ' && echo ECHO_RESTORED_2\r"
 need "ECHO_RESTORED_2"
 
 # confirm = "prompt": no keys, but the proposal is still drawn, warnings and
-# all, and the binary returns to the shell on its own.
-set cfg [exec mktemp]
+# all, and the binary returns to the shell on its own. The command goes to
+# the clipboard on this path, so PATH holds no clipboard tool: the fallback
+# prints it instead, and the developer's clipboard is left alone.
 exec sh -c "echo 'confirm = \"prompt\"' > $cfg"
-send "HM_CONFIG=$cfg $fake $hm say hi\r"
+send "PATH=/nonexistent HM_CONFIG=$cfg $fake $hm say hi\r"
 need "a warning"
+need "no clipboard tool"
 need "$ "
 send "stty -a | grep -q ' echo ' && echo ECHO_RESTORED_3\r"
 need "ECHO_RESTORED_3"
-exec rm -f $cfg
+
+# -n at the terminal shows a control character as an escape, with a note;
+# -n into a pipe hands over the exact bytes (cat -v draws ESC as ^[).
+send "$ctl $hm -n say hi\r"
+need "CTL\\u\{1b\}\[2KEND"
+need "not exact"
+need "$ "
+send "$ctl $hm -n say hi | cat -v\r"
+need "CTL^\[\[2KEND"
+need "$ "
 
 send "exit\r"
 expect eof

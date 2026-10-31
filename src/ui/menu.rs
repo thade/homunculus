@@ -129,34 +129,78 @@ fn badge(tier: Option<Tier>) -> &'static str {
     }
 }
 
-/// Control characters, bidi controls and invisible characters in model text
-/// are shown as escapes, so a filename cannot erase, reorder or hide part of
-/// what the user is confirming: a zero-width character inside a path looks
-/// like nothing on screen but names a different file. Applies to the command
-/// and to everything else the model wrote: warnings, placeholders, the
-/// explanation.
-pub fn display(cmd: &str) -> String {
-    let mut out = String::with_capacity(cmd.len());
-    for c in cmd.chars() {
-        let hide = c.is_control()
-            || matches!(
-                c,
-                '\u{061c}'
-                    | '\u{200b}'..='\u{200f}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{feff}'
-            );
-        if hide {
+/// Unicode's default-ignorable code points: the characters a renderer shows
+/// as nothing, which is what makes them dangerous in a path. Bidi controls,
+/// zero-width spaces and joiners, the soft hyphen, the Hangul fillers, tag
+/// characters and the rest, as the Default_Ignorable_Code_Point property
+/// lists them (Unicode 15), by range so a case is not missed for want of a
+/// name. The variation selectors (U+FE00..FE0F, U+E0100..E01EF) are in that
+/// property too but are kept: they only change how the glyph before them is
+/// drawn, as in ⚠️.
+fn ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e00ff}'
+            | '\u{e01f0}'..='\u{e0fff}'
+    )
+}
+
+/// What the terminal would not show, or would show as something it is not:
+/// control characters, the line and paragraph separators, the Unicode spaces
+/// other than the space itself (they look like one but are not one to the
+/// shell), and the default-ignorable characters. Combining marks are not
+/// hidden, so accented text still reads.
+fn hidden(c: char) -> bool {
+    c.is_control() || (c.is_whitespace() && c != ' ') || ignorable(c)
+}
+
+/// `s` with every hidden character shown as `\u{..}`, except those `keep`
+/// says to pass.
+fn escape(s: &str, keep: impl Fn(char) -> bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if hidden(c) && !keep(c) {
             let _ = write!(out, "\\u{{{:x}}}", c as u32);
         } else {
             out.push(c);
         }
     }
     out
+}
+
+/// Model text as the user confirms it: every hidden character is shown as
+/// an escape, so a filename cannot erase, reorder or hide part of what is on
+/// screen. A zero-width character inside a path looks like nothing but names
+/// a different file. Commands go through this as written; prose goes
+/// through `prose`.
+pub fn display(cmd: &str) -> String {
+    escape(cmd, |_| false)
+}
+
+/// The command for printing where it will be pasted or captured rather than
+/// confirmed: line breaks and tabs stay literal, so a multi-line command
+/// still works when pasted, and everything else hidden is escaped. Also says
+/// whether anything was escaped, so the caller can warn that the text is
+/// not exact.
+pub fn pasteable(cmd: &str) -> (String, bool) {
+    let shown = escape(cmd, |c| matches!(c, '\n' | '\t'));
+    let escaped = shown != cmd;
+    (shown, escaped)
 }
 
 /// Lines written after the menu (the explanation, prompts, refusals) are
@@ -180,11 +224,15 @@ fn cols(s: &str) -> usize {
     s.width()
 }
 
-/// Prose from the model, with its own line breaks and tabs folded to spaces
-/// so the wrap decides the layout and `display` does not show them as
-/// escapes. Commands are never folded: they are shown as written.
-fn prose(s: &str) -> String {
-    display(&s.split_whitespace().collect::<Vec<_>>().join(" "))
+/// Prose from the model (warnings, placeholders, the explanation), with its
+/// own line breaks and tabs folded to spaces so the wrap decides the layout,
+/// then escaped like a command, except that the zero-width joiner and
+/// non-joiner pass: they are ordinary parts of Persian and Indic text, and
+/// prose is read, not run. Commands are never folded: they are shown as
+/// written.
+pub fn prose(s: &str) -> String {
+    let folded = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    escape(&folded, |c| matches!(c, '\u{200c}' | '\u{200d}'))
 }
 
 /// One line of wrapped text. `cut` says it ends inside a word, and the
@@ -376,26 +424,36 @@ pub fn render(p: &Proposal, tier: Option<Tier>, st: Style, width: usize) -> Stri
     s
 }
 
-/// The explanation, indented under the body and wrapped like it. Prose, so
-/// its own line breaks are folded; the wrap lays it out.
-pub fn explain(p: &Proposal, width: usize) -> String {
+/// Lines under the body, past the bar: indented, wrapped to the width like
+/// the rows, each painted, and a cut word marked.
+fn under(st: Style, text: &str, width: usize, paint: &dyn Fn(&str) -> String) -> Vec<String> {
     let room = width.saturating_sub(GUTTER).max(1);
-    let mut s = String::new();
-    for piece in wrap(&prose(&p.explanation), room, room) {
-        s.push_str(INDENT);
-        s.push_str(&piece.text);
-        if piece.cut {
-            s.push_str(CUT);
-        }
-        s.push('\n');
-    }
-    s
+    wrap(text, room, room)
+        .iter()
+        .map(|piece| {
+            let mut line = format!("{INDENT}{}", paint(&piece.text));
+            if piece.cut {
+                line.push_str(&st.dim(CUT));
+            }
+            line
+        })
+        .collect()
 }
 
-/// A line after the menu, a prompt or a refusal: dim, under the body. No
-/// newline, so it serves as a prompt too.
-pub fn note(st: Style, s: &str) -> String {
-    format!("{INDENT}{}", st.dim(s))
+/// The explanation, indented under the body and wrapped like it. Prose, so
+/// its own line breaks are folded; the wrap lays it out.
+pub fn explain(p: &Proposal, st: Style, width: usize) -> String {
+    under(st, &prose(&p.explanation), width, &|t| t.to_owned())
+        .into_iter()
+        .map(|line| line + "\n")
+        .collect()
+}
+
+/// A line after the menu, a prompt or a refusal: dim, under the body, and
+/// wrapped to the width like the rows. No newline after the last line, so
+/// it serves as a prompt too.
+pub fn note(st: Style, s: &str, width: usize) -> String {
+    under(st, s, width, &|t| st.dim(t)).join("\n")
 }
 
 /// Show the proposal and wait for a decision. Ignores keys that mean nothing.
@@ -426,23 +484,25 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, tier: Option<Tier>) -> io::Resul
         };
         match key {
             Key::Enter if need == Confirm::Enter => return Ok(run()),
-            Key::Enter => t.write(&(note(st, "this command needs y to run") + "\n"))?,
+            Key::Enter => {
+                t.write(&(note(st, "this command needs y to run", t.width()) + "\n"))?;
+            }
             Key::Char('y') if need == Confirm::Y => return Ok(run()),
             Key::Char('y') if need == Confirm::TypedYes => {
-                match t.line(&note(st, "type yes to run: "))? {
+                match t.line(&note(st, "type yes to run: ", t.width()))? {
                     Some(s) if s.trim() == "yes" => return Ok(run()),
-                    _ => t.write(&(note(st, "not run") + "\n"))?,
+                    _ => t.write(&(note(st, "not run", t.width()) + "\n"))?,
                 }
             }
             Key::Char('y') => return Ok(run()),
-            Key::Char('r') => match t.line(&note(st, "refine: "))? {
+            Key::Char('r') => match t.line(&note(st, "refine: ", t.width()))? {
                 Some(s) if !s.trim().is_empty() => {
                     return Ok(Outcome::Refine(s.trim().to_owned()));
                 }
                 _ => {}
             },
             // The width is asked again: the menu may have sat open through a resize.
-            Key::Char('?') => t.write(&explain(p, t.width()))?,
+            Key::Char('?') => t.write(&explain(p, st, t.width()))?,
             Key::Char('c') => return Ok(Outcome::Copy(cmd())),
             Key::Tab => return Ok(Outcome::Prompt(cmd())),
             Key::Char('q') | Key::Esc | Key::CtrlC => return Ok(Outcome::Quit),
@@ -594,7 +654,7 @@ mod tests {
         assert!(out.contains("destructive"));
         assert!(!out.contains("removes the build dir"));
         assert!(out.contains("risk unknown"));
-        assert!(explain(&proposal(), 80).contains("removes the build dir"));
+        assert!(explain(&proposal(), Style::new(false), 80).contains("removes the build dir"));
     }
 
     #[test]
@@ -629,7 +689,7 @@ mod tests {
             warnings: vec!["x\u{1b}[2Ky".into()],
             placeholders: vec!["h\u{202e}".into()],
         };
-        let out = plain(&p, None) + &explain(&p, 80);
+        let out = plain(&p, None) + &explain(&p, Style::new(false), 80);
         assert!(!out.contains('\u{1b}') && !out.contains('\u{202e}'));
         assert!(out.contains("\\u{1b}") && out.contains("\\u{202e}"));
     }
@@ -642,7 +702,7 @@ mod tests {
             warnings: vec!["one\ntwo".into()],
             ..proposal()
         };
-        let out = plain(&p, None) + &explain(&p, 80);
+        let out = plain(&p, None) + &explain(&p, Style::new(false), 80);
         assert!(out.contains("First line. Second line. Tabbed."));
         assert!(out.contains("one two"));
         assert!(!out.contains("\\u{a}"));
@@ -728,8 +788,11 @@ mod tests {
         };
         // A terminal narrower than one hint overflows by design: pack never splits.
         for width in [24, 36, 50, 80] {
-            let out =
-                render(&p, Some(Tier::Privileged), Style::new(false), width) + &explain(&p, width);
+            let st = Style::new(false);
+            let out = render(&p, Some(Tier::Privileged), st, width)
+                + &explain(&p, st, width)
+                + &note(st, &p.explanation, width)
+                + "\n";
             for line in out.lines() {
                 assert!(
                     cols(line) <= width,
@@ -745,13 +808,72 @@ mod tests {
     fn display_escapes_control_bidi_and_invisible() {
         assert_eq!(display("ls \u{1b}[2K\u{202e}x"), "ls \\u{1b}[2K\\u{202e}x");
         assert_eq!(display("ls 'kéynote 2024.mov'"), "ls 'kéynote 2024.mov'");
+        // Bidi controls, zero-width characters, the soft hyphen, fillers, a
+        // tag character, and the spaces that only look like a space.
         for c in [
-            '\u{061c}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2028}', '\u{2029}', '\u{2060}',
+            '\u{061c}',
+            '\u{200b}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{2060}',
+            '\u{2062}',
             '\u{feff}',
+            '\u{00ad}',
+            '\u{034f}',
+            '\u{180e}',
+            '\u{3164}',
+            '\u{e0061}',
+            '\u{00a0}',
+            '\u{2000}',
+            '\u{3000}',
+            '\u{85}',
         ] {
             let shown = display(&format!("a{c}b"));
             assert!(!shown.contains(c), "{c:?} passed through");
             assert_eq!(shown, format!("a\\u{{{:x}}}b", c as u32));
         }
+        // Combining marks and variation selectors change how a glyph is
+        // drawn, not what is there: kept.
+        assert_eq!(display("e\u{301} ⚠\u{fe0f}"), "e\u{301} ⚠\u{fe0f}");
+    }
+
+    #[test]
+    fn prose_keeps_joiners_that_commands_escape() {
+        let persian = "می\u{200c}خواهم";
+        assert_eq!(prose(persian), persian);
+        assert_eq!(display(persian), "می\\u{200c}خواهم");
+        // Everything else hidden is still escaped in prose.
+        assert_eq!(prose("a\u{200b}b\u{202e}c"), "a\\u{200b}b\\u{202e}c");
+    }
+
+    #[test]
+    fn pasteable_keeps_line_breaks_and_says_when_it_escaped() {
+        let script = "for f in *; do\n\techo \"$f\"\ndone";
+        assert_eq!(pasteable(script), (script.to_owned(), false));
+        assert_eq!(
+            pasteable("ls \u{1b}[2K\n\u{200b}"),
+            ("ls \\u{1b}[2K\n\\u{200b}".to_owned(), true)
+        );
+    }
+
+    #[test]
+    fn notes_wrap_under_the_body_and_end_without_a_newline() {
+        let st = Style::new(false);
+        let said = "copied to the clipboard with pbcopy; no shell hook yet, so paste to run";
+        let out = note(st, said, 40);
+        assert!(!out.ends_with('\n'));
+        for line in out.lines() {
+            assert!(line.starts_with(INDENT) && cols(line) <= 40, "{line:?}");
+        }
+        assert_eq!(
+            out.split('\n')
+                .map(|l| l.trim())
+                .collect::<Vec<_>>()
+                .join(" "),
+            said
+        );
+        assert_eq!(note(st, "refine: ", 80), "   refine: ");
     }
 }
