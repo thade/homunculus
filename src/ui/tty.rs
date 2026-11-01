@@ -104,4 +104,12 @@ impl Terminal for Tty {
             _ => 80,
         }
     }
+
+    /// Likewise; a terminal that will not say gets the classic 24.
+    fn height(&self) -> usize {
+        match size() {
+            Ok((_, r)) if r > 0 => usize::from(r),
+            _ => 24,
+        }
+    }
 }

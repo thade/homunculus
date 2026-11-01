@@ -24,11 +24,19 @@ set fake {HM_FAKE_PROPOSAL="$FAKE"}
 # A command with a control character in it, for the raw-or-escaped split.
 set env(CTL) {{"command":"echo CTL\u001b[2KEND","explanation":"","warnings":[]}}
 set ctl {HM_FAKE_PROPOSAL="$CTL"}
+# Thirty lines, for the fold: FIRST_LINE, 28 steps, LAST_LINE.
+set mid {}
+for {set i 2} {$i < 30} {incr i} { append mid "echo step $i\\n" }
+set env(TALL) "{\"command\":\"echo FIRST_LINE\\n${mid}echo LAST_LINE\",\"explanation\":\"\",\"warnings\":\[\]}"
+set tall {HM_FAKE_PROPOSAL="$TALL"}
 # The temp config for the prompt case; removed however the script ends.
 set cfg [exec mktemp]
 exit -onexit {exec rm -f $cfg}
 
 spawn sh
+need "$ "
+# A size, so the menu folds to it; expect gives the pty none.
+send "stty rows 24 cols 80\r"
 need "$ "
 
 # Menu shows the proposal; ? explains; q quits. Syncs on proposal content
@@ -52,6 +60,17 @@ need "PTYOK"
 need "$ "
 send "stty -a | grep -q ' echo ' && echo ECHO_RESTORED_2\r"
 need "ECHO_RESTORED_2"
+
+# A command taller than the terminal: the first line, the counted fold and
+# the last line are drawn in that order, the badge says how long it is, and
+# the menu still takes keys.
+send "$tall $hm say hi\r"
+need "FIRST_LINE"
+need "more lines"
+need "LAST_LINE"
+need "30 lines"
+send "q"
+need "$ "
 
 # confirm = "prompt": no keys, but the proposal is still drawn, warnings and
 # all, and the binary returns to the shell on its own. The command goes to
