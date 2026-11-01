@@ -17,15 +17,24 @@ proc need {pat} {
         eof { puts "\npty.sh: shell exited waiting for: $pat"; exit 1 }
     }
 }
-set fake {HM_FAKE_PROPOSAL='{"command":"echo PTYOK","explanation":"prints a marker","warnings":["a warning"]}'}
+# The proposals reach hm through the shell's environment, so their text is
+# never typed and echoed: a `need` on it passes only when hm drew it.
+set env(FAKE) {{"command":"echo PTYOK","explanation":"prints a marker","warnings":["a warning"]}}
+set fake {HM_FAKE_PROPOSAL="$FAKE"}
+# A command with a control character in it, for the raw-or-escaped split.
+set env(CTL) {{"command":"echo CTL\u001b[2KEND","explanation":"","warnings":[]}}
+set ctl {HM_FAKE_PROPOSAL="$CTL"}
+# The temp config for the prompt case; removed however the script ends.
+set cfg [exec mktemp]
+exit -onexit {exec rm -f $cfg}
 
 spawn sh
 need "$ "
 
-# Menu renders with the warning; ? explains; q quits.
+# Menu shows the proposal; ? explains; q quits. Syncs on proposal content
+# only, never on layout, so the look can change without touching this.
 send "$fake $hm say hi\r"
 need "a warning"
-need {[y] run}
 send "?"
 need "prints a marker"
 send "q"
@@ -37,12 +46,34 @@ need "ECHO_RESTORED"
 
 # y runs the command on the inherited terminal.
 send "$fake $hm say hi\r"
-need {[y] run}
+need "a warning"
 send "y"
 need "PTYOK"
 need "$ "
 send "stty -a | grep -q ' echo ' && echo ECHO_RESTORED_2\r"
 need "ECHO_RESTORED_2"
+
+# confirm = "prompt": no keys, but the proposal is still drawn, warnings and
+# all, and the binary returns to the shell on its own. The command goes to
+# the clipboard on this path, so PATH holds no clipboard tool: the fallback
+# prints it instead, and the developer's clipboard is left alone.
+exec sh -c "echo 'confirm = \"prompt\"' > $cfg"
+send "PATH=/nonexistent HM_CONFIG=$cfg $fake $hm say hi\r"
+need "a warning"
+need "no clipboard tool"
+need "$ "
+send "stty -a | grep -q ' echo ' && echo ECHO_RESTORED_3\r"
+need "ECHO_RESTORED_3"
+
+# -n at the terminal shows a control character as an escape, with a note;
+# -n into a pipe hands over the exact bytes (cat -v draws ESC as ^[).
+send "$ctl $hm -n say hi\r"
+need "CTL\\u\{1b\}\[2KEND"
+need "not exact"
+need "$ "
+send "$ctl $hm -n say hi | cat -v\r"
+need "CTL^\[\[2KEND"
+need "$ "
 
 send "exit\r"
 expect eof

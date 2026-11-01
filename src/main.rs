@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
@@ -5,8 +6,8 @@ use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 use homunculus::config::Confirm;
 use homunculus::model::Request;
 use homunculus::provider::{Event, Host};
-use homunculus::ui::{Outcome, Terminal, Tty, menu};
-use homunculus::{config, context, provider, run, ui};
+use homunculus::ui::{Outcome, Style, Terminal, Tty, body, menu, pasteable, prose, say};
+use homunculus::{config, context, provider, run};
 
 #[derive(Parser)]
 #[command(name = "hm", version, about = "LLM-powered shell command assistant.")]
@@ -73,6 +74,25 @@ impl Host for CliHost {
     }
 }
 
+/// Said after a command was printed with something escaped: what is on
+/// screen is not the command, so it must not be pasted as if it were.
+const NOT_EXACT: &str = "hidden characters are shown as escapes: the printed command is not exact";
+
+/// The command on stdout. A pipe gets the exact bytes. A person at a
+/// terminal gets it escaped like the menu shows it, except that line breaks
+/// and tabs stay literal so a multi-line command still pastes. Says whether
+/// anything was escaped, so the caller can add the note.
+fn print_command(cmd: &str) -> bool {
+    if std::io::stdout().is_terminal() {
+        let (shown, escaped) = pasteable(cmd);
+        println!("{shown}");
+        escaped
+    } else {
+        println!("{cmd}");
+        false
+    }
+}
+
 fn main() -> ExitCode {
     match main_inner() {
         Ok(code) => code,
@@ -135,24 +155,29 @@ fn main_inner() -> anyhow::Result<ExitCode> {
         eprintln!("hm: {:.2}s to input", started.elapsed().as_secs_f64());
     }
     let Some(mut tty) = tty else {
-        println!("{}", proposal.command);
-        // No terminal to show the menu on, but still a human may be reading stderr.
-        if !cli.print_only && !proposal.placeholders.is_empty() {
-            eprintln!("  fill in: {}", proposal.placeholders.join(", "));
+        if print_command(&proposal.command) {
+            eprintln!("hm: {NOT_EXACT}");
+        }
+        // No terminal to show the menu on, but a person may be reading stderr:
+        // the warnings and the gaps go there, folded and escaped as the menu
+        // would show them.
+        if !cli.print_only {
+            for w in &proposal.warnings {
+                eprintln!("  ⚠ {}", prose(w));
+            }
+            if !proposal.placeholders.is_empty() {
+                eprintln!("  fill in: {}", prose(&proposal.placeholders.join(", ")));
+            }
         }
         return Ok(ExitCode::SUCCESS);
     };
 
+    let st = Style::new(tty.colour());
     loop {
         // No parser yet, so the tier is unknown and the menu rounds up.
         let outcome = if cfg.confirm == Confirm::Prompt {
-            tty.write(&format!("  {}\n", ui::menu::display(&proposal.command)))?;
-            if !proposal.placeholders.is_empty() {
-                tty.write(&format!(
-                    "  fill in: {}\n",
-                    proposal.placeholders.join(", ")
-                ))?;
-            }
+            // No keys to press, but the proposal is shown the same way.
+            tty.write(&body(&proposal, None, st, tty.width()))?;
             Outcome::Prompt(proposal.command.clone())
         } else {
             menu(&mut tty, &proposal, None)?
@@ -165,10 +190,17 @@ fn main_inner() -> anyhow::Result<ExitCode> {
             }
             Outcome::Prompt(cmd) | Outcome::Copy(cmd) => {
                 match run::copy(&cmd) {
-                    Ok(tool) => tty.write(&format!("  copied to the clipboard with {tool}; no shell hook yet, so paste to run\n"))?,
+                    Ok(tool) => {
+                        let said = format!(
+                            "copied to the clipboard with {tool}; no shell hook yet, so paste to run"
+                        );
+                        say(&mut tty, st, &said)?;
+                    }
                     Err(e) => {
-                        println!("{cmd}");
-                        tty.write(&format!("  {e}\n"))?;
+                        if print_command(&cmd) {
+                            say(&mut tty, st, NOT_EXACT)?;
+                        }
+                        say(&mut tty, st, &e.to_string())?;
                     }
                 }
                 return Ok(ExitCode::SUCCESS);
