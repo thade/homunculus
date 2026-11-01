@@ -215,8 +215,15 @@ const INDENT: &str = "   ";
 const GUTTER: usize = INDENT.len();
 
 /// Continuation lines of a wrapped row are set in by this much, so a row
-/// that wraps reads as one row and not as two.
+/// that wraps reads as one row and not as two. A command's later lines put
+/// `BREAK` and a space in the same columns instead.
 const HANG: usize = 2;
+
+/// Marks a row that starts a new line of a multi-line command, drawn dim
+/// where a wrapped row has its hanging indent: an indented line cannot pass
+/// for a wrapped one, and a line that reads like the badge cannot pass for
+/// the badge. One column wide, as `HANG` leaves room for it and a space.
+const BREAK: &str = "↵";
 
 /// Marks a line that ends inside a word, so a path cut in two cannot pass
 /// for two arguments. Dim, and not a character a command would contain.
@@ -276,8 +283,10 @@ impl Wrapper {
 /// whole line is cut where it stands, leaving a column for the cut mark. A
 /// space at a break is dropped and nothing is ever added, so the pieces of
 /// a cut word glue back together as written: this is the command the user
-/// is confirming. Widths are by grapheme, so an emoji with a variation
-/// selector counts as the two columns it takes.
+/// is confirming. Leading spaces are text, not breaks: in a heredoc or a
+/// `python3 -c` the indent is meaning, so it is kept. Widths are by
+/// grapheme, so an emoji with a variation selector counts as the two
+/// columns it takes.
 fn wrap(s: &str, first: usize, rest: usize) -> Vec<Piece> {
     let mut w = Wrapper {
         pieces: Vec::new(),
@@ -286,10 +295,19 @@ fn wrap(s: &str, first: usize, rest: usize) -> Vec<Piece> {
         room: first.max(1),
         rest: rest.max(1),
     };
-    for word in s.split(' ') {
+    // The indent goes first as a word of its own, glued to the word after
+    // it; every later word follows a space.
+    let body = s.trim_start_matches(' ');
+    let lead = &s[..s.len() - body.len()];
+    let words = std::iter::once((false, lead))
+        .chain(body.split(' ').enumerate().map(|(i, word)| (i > 0, word)));
+    for (after_space, word) in words {
         let graphemes: Vec<(&str, usize)> = word.graphemes(true).map(|g| (g, cols(g))).collect();
         let mut left: usize = graphemes.iter().map(|(_, gw)| gw).sum();
-        if w.used > 0 {
+        // Whether the space before this word is on the line: it is taken
+        // back if the word then starts a line after all.
+        let mut sep = false;
+        if after_space && w.used > 0 {
             // A word that fits on a fresh line but not here starts one. One
             // wider than any line is cut where it stands, given room for a
             // space, a glyph and the mark; otherwise it too starts a line.
@@ -298,6 +316,7 @@ fn wrap(s: &str, first: usize, rest: usize) -> Vec<Piece> {
             } else {
                 w.line.push(' ');
                 w.used += 1;
+                sep = true;
             }
         }
         for (placed, &(g, gw)) in graphemes.iter().enumerate() {
@@ -309,7 +328,7 @@ fn wrap(s: &str, first: usize, rest: usize) -> Vec<Piece> {
             };
             if w.used > 0 && w.used + gw > limit {
                 let cut = placed > 0;
-                if !cut && w.line.ends_with(' ') {
+                if !cut && sep {
                     w.line.pop();
                 }
                 w.flush(cut);
@@ -376,12 +395,25 @@ fn row(
     room: usize,
     paint: &dyn Fn(&str) -> String,
 ) {
+    row_from(out, st, bar, (bar, room), text, room, paint);
+}
+
+/// `row`, with the first line after `head` and `first` columns wide.
+fn row_from(
+    out: &mut String,
+    st: Style,
+    bar: &str,
+    (head, first): (&str, usize),
+    text: &str,
+    room: usize,
+    paint: &dyn Fn(&str) -> String,
+) {
     let tail = format!("{bar}{}", " ".repeat(HANG));
     for line in lines(
         st,
         text,
-        (room, room.saturating_sub(HANG)),
-        (bar, &tail),
+        (first, room.saturating_sub(HANG)),
+        (head, &tail),
         paint,
     ) {
         out.push_str(&line);
@@ -401,9 +433,20 @@ pub fn body(p: &Proposal, tier: Option<Tier>, st: Style, width: usize) -> String
     let room = width.saturating_sub(GUTTER).max(1);
     let mut s = String::new();
     // A command with line breaks is drawn as it would be typed, a row per
-    // line; a wrapped row's continuation is set in, so the two read apart.
-    for line in p.command.split('\n') {
-        row(&mut s, st, &bar, &display(line), room, &|t| st.bold(t));
+    // line with its indent kept, and every line after the first starts with
+    // the break mark where a wrapped row is set in. A line break at the very
+    // end is nothing to draw.
+    let after_break = format!("{bar}{} ", st.dim(BREAK));
+    let lines = p.command.trim_end_matches('\n').split('\n');
+    for (i, line) in lines.enumerate() {
+        let head = if i == 0 {
+            (bar.as_str(), room)
+        } else {
+            (after_break.as_str(), room.saturating_sub(HANG))
+        };
+        row_from(&mut s, st, &bar, head, &display(line), room, &|t| {
+            st.bold(t)
+        });
     }
     row(&mut s, st, &bar, badge(tier), room, &|t| st.tier(tier, t));
     // The model's warnings are safety notes: always on screen, not behind `?`.
@@ -767,6 +810,10 @@ mod tests {
         assert_eq!(texts("one two three", 7, 5), ["one two", "three"]);
         // Wide glyphs count two columns.
         assert_eq!(texts("日本語 テスト", 6, 6), ["日本語", "テスト"]);
+        // Leading spaces are an indent and stay; other spaces are breaks.
+        assert_eq!(texts("    echo x", 20, 20), ["    echo x"]);
+        assert_eq!(texts("  echo xyz", 6, 6), ["  echo", "xyz"]);
+        assert_eq!(texts("a  b", 4, 4), ["a  b"]);
     }
 
     #[test]
@@ -897,17 +944,37 @@ mod tests {
     }
 
     #[test]
-    fn a_multi_line_command_is_a_row_per_line() {
-        let p = Proposal {
-            command: "for f in *; do\n\techo \"$f\"\ndone".into(),
+    fn a_multi_line_command_is_a_row_per_line_with_its_indent() {
+        let cmd = |command: &str| Proposal {
+            command: command.into(),
             ..proposal()
         };
-        let out = plain(&p, None);
+        // One row per line, each ending in that line; the indent is kept,
+        // the tab is shown, no line break is.
+        let out = plain(&cmd("for f in *; do\n    echo \"$f\"\n\tdone\n"), None);
+        let rows: Vec<&str> = out.lines().take(3).collect();
+        assert!(rows[0].ends_with("for f in *; do"), "{out}");
+        assert!(rows[1].ends_with("     echo \"$f\""), "{out}");
+        assert!(rows[2].ends_with("\\u{9}done"), "{out}");
+        assert!(!out.contains("\\u{a}"));
+        // The later lines carry the break mark; the first does not, and nor
+        // does a wrapped row's continuation.
+        assert!(!rows[0].contains(BREAK) && rows[1].contains(BREAK) && rows[2].contains(BREAK));
+        let long = format!("echo {}\nnext", "word ".repeat(30));
+        let out = plain(&cmd(&long), None);
+        let rows: Vec<&str> = out.lines().take_while(|l| !l.contains("risk")).collect();
         assert!(
-            out.starts_with(" ▌ for f in *; do\n ▌ \\u{9}echo \"$f\"\n ▌ done\n"),
+            rows.len() > 2 && rows.iter().filter(|l| l.contains(BREAK)).count() == 1,
             "{out}"
         );
-        assert!(!out.contains("\\u{a}"));
+        assert!(rows.last().unwrap().ends_with("next"));
+        // A trailing line break draws no empty row.
+        assert_eq!(plain(&cmd("echo a\n"), None), plain(&cmd("echo a"), None));
+        // A line that reads like the badge is marked as a line of the command.
+        let out = plain(&cmd("rm -rf ~/work\n✓ read-only"), Some(Tier::Read));
+        let alike: Vec<&str> = out.lines().filter(|l| l.ends_with("✓ read-only")).collect();
+        assert_eq!(alike.len(), 2, "{out}");
+        assert!(alike[0].contains(BREAK) && !alike[1].contains(BREAK));
     }
 
     #[test]
