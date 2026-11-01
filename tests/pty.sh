@@ -17,9 +17,13 @@ proc need {pat} {
         eof { puts "\npty.sh: shell exited waiting for: $pat"; exit 1 }
     }
 }
-set fake {HM_FAKE_PROPOSAL='{"command":"echo PTYOK","explanation":"prints a marker","warnings":["a warning"]}'}
+# The proposals reach hm through the shell's environment, so their text is
+# never typed and echoed: a `need` on it passes only when hm drew it.
+set env(FAKE) {{"command":"echo PTYOK","explanation":"prints a marker","warnings":["a warning"]}}
+set fake {HM_FAKE_PROPOSAL="$FAKE"}
 # A command with a control character in it, for the raw-or-escaped split.
-set ctl {HM_FAKE_PROPOSAL='{"command":"echo CTL\u001b[2KEND","explanation":"","warnings":[]}'}
+set env(CTL) {{"command":"echo CTL\u001b[2KEND","explanation":"","warnings":[]}}
+set ctl {HM_FAKE_PROPOSAL="$CTL"}
 # The temp config for the prompt case; removed however the script ends.
 set cfg [exec mktemp]
 exit -onexit {exec rm -f $cfg}

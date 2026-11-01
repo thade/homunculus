@@ -134,9 +134,9 @@ fn badge(tier: Option<Tier>) -> &'static str {
 /// zero-width spaces and joiners, the soft hyphen, the Hangul fillers, tag
 /// characters and the rest, as the Default_Ignorable_Code_Point property
 /// lists them (Unicode 15), by range so a case is not missed for want of a
-/// name. The variation selectors (U+FE00..FE0F, U+E0100..E01EF) are in that
-/// property too but are kept: they only change how the glyph before them is
-/// drawn, as in ⚠️.
+/// name. The variation selectors are among them: they only change how the
+/// glyph before them is drawn, as in ⚠️, but they are still bytes in a path,
+/// so `prose` keeps them and a command shows them.
 fn ignorable(c: char) -> bool {
     matches!(
         c,
@@ -150,23 +150,27 @@ fn ignorable(c: char) -> bool {
             | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{206f}'
             | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
             | '\u{feff}'
             | '\u{ffa0}'
             | '\u{fff0}'..='\u{fff8}'
             | '\u{1bca0}'..='\u{1bca3}'
             | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0000}'..='\u{e00ff}'
-            | '\u{e01f0}'..='\u{e0fff}'
+            | '\u{e0000}'..='\u{e0fff}'
     )
 }
 
 /// What the terminal would not show, or would show as something it is not:
 /// control characters, the line and paragraph separators, the Unicode spaces
 /// other than the space itself (they look like one but are not one to the
-/// shell), and the default-ignorable characters. Combining marks are not
-/// hidden, so accented text still reads.
+/// shell), the default-ignorable characters, the braille blank, which draws
+/// as nothing, and the interlinear annotation characters, which a terminal
+/// drops. Combining marks are not hidden, so accented text still reads.
 fn hidden(c: char) -> bool {
-    c.is_control() || (c.is_whitespace() && c != ' ') || ignorable(c)
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || ignorable(c)
+        || matches!(c, '\u{2800}' | '\u{fff9}'..='\u{fffb}')
 }
 
 /// `s` with every hidden character shown as `\u{..}`, except those `keep`
@@ -186,9 +190,9 @@ fn escape(s: &str, keep: impl Fn(char) -> bool) -> String {
 /// Model text as the user confirms it: every hidden character is shown as
 /// an escape, so a filename cannot erase, reorder or hide part of what is on
 /// screen. A zero-width character inside a path looks like nothing but names
-/// a different file. Commands go through this as written; prose goes
-/// through `prose`.
-pub fn display(cmd: &str) -> String {
+/// a different file. Commands go through this as written, a line at a time;
+/// prose goes through `prose`.
+fn display(cmd: &str) -> String {
     escape(cmd, |_| false)
 }
 
@@ -226,13 +230,18 @@ fn cols(s: &str) -> usize {
 
 /// Prose from the model (warnings, placeholders, the explanation), with its
 /// own line breaks and tabs folded to spaces so the wrap decides the layout,
-/// then escaped like a command, except that the zero-width joiner and
-/// non-joiner pass: they are ordinary parts of Persian and Indic text, and
-/// prose is read, not run. Commands are never folded: they are shown as
-/// written.
+/// then escaped like a command, except that the zero-width joiners and the
+/// variation selectors pass: they are ordinary parts of Persian and Indic
+/// text and of emoji, and prose is read, not run. Commands are never
+/// folded: they are shown as written.
 pub fn prose(s: &str) -> String {
     let folded = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    escape(&folded, |c| matches!(c, '\u{200c}' | '\u{200d}'))
+    escape(&folded, |c| {
+        matches!(
+            c,
+            '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'
+        )
+    })
 }
 
 /// One line of wrapped text. `cut` says it ends inside a word, and the
@@ -332,9 +341,33 @@ fn pack(widths: &[usize], gap: usize, room: usize) -> Vec<Vec<usize>> {
     lines
 }
 
-/// One row under the bar: `text`, already through `display` or `prose`,
-/// wrapped to `room` with the hanging indent on continuation lines, each
-/// line painted and prefixed, and a cut word marked.
+/// `text`, already through `display` or `prose`, wrapped to `first` columns
+/// on its first line and `rest` on the others, each line painted and set
+/// after its prefix (`head` for the first, `tail` for the rest), and a cut
+/// word marked. Every wrapped thing on screen is drawn through this.
+fn lines(
+    st: Style,
+    text: &str,
+    (first, rest): (usize, usize),
+    (head, tail): (&str, &str),
+    paint: &dyn Fn(&str) -> String,
+) -> Vec<String> {
+    wrap(text, first, rest)
+        .iter()
+        .enumerate()
+        .map(|(i, piece)| {
+            let prefix = if i == 0 { head } else { tail };
+            let mut line = format!("{prefix}{}", paint(&piece.text));
+            if piece.cut {
+                line.push_str(&st.dim(CUT));
+            }
+            line
+        })
+        .collect()
+}
+
+/// One row under the bar, wrapped to `room` with the hanging indent on
+/// continuation lines.
 fn row(
     out: &mut String,
     st: Style,
@@ -343,16 +376,15 @@ fn row(
     room: usize,
     paint: &dyn Fn(&str) -> String,
 ) {
-    let pieces = wrap(text, room, room.saturating_sub(HANG));
-    for (i, piece) in pieces.iter().enumerate() {
-        out.push_str(bar);
-        if i > 0 {
-            out.push_str(&" ".repeat(HANG));
-        }
-        out.push_str(&paint(&piece.text));
-        if piece.cut {
-            out.push_str(&st.dim(CUT));
-        }
+    let tail = format!("{bar}{}", " ".repeat(HANG));
+    for line in lines(
+        st,
+        text,
+        (room, room.saturating_sub(HANG)),
+        (bar, &tail),
+        paint,
+    ) {
+        out.push_str(&line);
         out.push('\n');
     }
 }
@@ -368,9 +400,11 @@ pub fn body(p: &Proposal, tier: Option<Tier>, st: Style, width: usize) -> String
     let bar = bar(tier, st);
     let room = width.saturating_sub(GUTTER).max(1);
     let mut s = String::new();
-    row(&mut s, st, &bar, &display(&p.command), room, &|t| {
-        st.bold(t)
-    });
+    // A command with line breaks is drawn as it would be typed, a row per
+    // line; a wrapped row's continuation is set in, so the two read apart.
+    for line in p.command.split('\n') {
+        row(&mut s, st, &bar, &display(line), room, &|t| st.bold(t));
+    }
     row(&mut s, st, &bar, badge(tier), room, &|t| st.tier(tier, t));
     // The model's warnings are safety notes: always on screen, not behind `?`.
     // They tend to be sentences, so each gets its own row under the badge.
@@ -425,19 +459,10 @@ pub fn render(p: &Proposal, tier: Option<Tier>, st: Style, width: usize) -> Stri
 }
 
 /// Lines under the body, past the bar: indented, wrapped to the width like
-/// the rows, each painted, and a cut word marked.
+/// the rows.
 fn under(st: Style, text: &str, width: usize, paint: &dyn Fn(&str) -> String) -> Vec<String> {
     let room = width.saturating_sub(GUTTER).max(1);
-    wrap(text, room, room)
-        .iter()
-        .map(|piece| {
-            let mut line = format!("{INDENT}{}", paint(&piece.text));
-            if piece.cut {
-                line.push_str(&st.dim(CUT));
-            }
-            line
-        })
-        .collect()
+    lines(st, text, (room, room), (INDENT, INDENT), paint)
 }
 
 /// The explanation, indented under the body and wrapped like it. Prose, so
@@ -454,6 +479,12 @@ pub fn explain(p: &Proposal, st: Style, width: usize) -> String {
 /// it serves as a prompt too.
 pub fn note(st: Style, s: &str, width: usize) -> String {
     under(st, s, width, &|t| st.dim(t)).join("\n")
+}
+
+/// Writes a note as a line of its own, at the terminal's width now.
+pub fn say(t: &mut dyn Terminal, st: Style, s: &str) -> io::Result<()> {
+    let width = t.width();
+    t.write(&(note(st, s, width) + "\n"))
 }
 
 /// Show the proposal and wait for a decision. Ignores keys that mean nothing.
@@ -484,14 +515,12 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, tier: Option<Tier>) -> io::Resul
         };
         match key {
             Key::Enter if need == Confirm::Enter => return Ok(run()),
-            Key::Enter => {
-                t.write(&(note(st, "this command needs y to run", t.width()) + "\n"))?;
-            }
+            Key::Enter => say(t, st, "this command needs y to run")?,
             Key::Char('y') if need == Confirm::Y => return Ok(run()),
             Key::Char('y') if need == Confirm::TypedYes => {
                 match t.line(&note(st, "type yes to run: ", t.width()))? {
                     Some(s) if s.trim() == "yes" => return Ok(run()),
-                    _ => t.write(&(note(st, "not run", t.width()) + "\n"))?,
+                    _ => say(t, st, "not run")?,
                 }
             }
             Key::Char('y') => return Ok(run()),
@@ -809,8 +838,12 @@ mod tests {
         assert_eq!(display("ls \u{1b}[2K\u{202e}x"), "ls \\u{1b}[2K\\u{202e}x");
         assert_eq!(display("ls 'kéynote 2024.mov'"), "ls 'kéynote 2024.mov'");
         // Bidi controls, zero-width characters, the soft hyphen, fillers, a
-        // tag character, and the spaces that only look like a space.
+        // tag character, a variation selector, the braille blank, an
+        // annotation anchor, and the spaces that only look like a space.
         for c in [
+            '\u{fe0f}',
+            '\u{2800}',
+            '\u{fff9}',
             '\u{061c}',
             '\u{200b}',
             '\u{200c}',
@@ -834,16 +867,17 @@ mod tests {
             assert!(!shown.contains(c), "{c:?} passed through");
             assert_eq!(shown, format!("a\\u{{{:x}}}b", c as u32));
         }
-        // Combining marks and variation selectors change how a glyph is
-        // drawn, not what is there: kept.
-        assert_eq!(display("e\u{301} ⚠\u{fe0f}"), "e\u{301} ⚠\u{fe0f}");
+        // A combining mark is part of its letter: kept.
+        assert_eq!(display("e\u{301}"), "e\u{301}");
     }
 
     #[test]
-    fn prose_keeps_joiners_that_commands_escape() {
+    fn prose_keeps_joiners_and_selectors_that_commands_escape() {
         let persian = "می\u{200c}خواهم";
         assert_eq!(prose(persian), persian);
         assert_eq!(display(persian), "می\\u{200c}خواهم");
+        assert_eq!(prose("⚠\u{fe0f}"), "⚠\u{fe0f}");
+        assert_eq!(display("ls /tmp/a\u{fe0f}b"), "ls /tmp/a\\u{fe0f}b");
         // Everything else hidden is still escaped in prose.
         assert_eq!(prose("a\u{200b}b\u{202e}c"), "a\\u{200b}b\\u{202e}c");
     }
@@ -856,6 +890,24 @@ mod tests {
             pasteable("ls \u{1b}[2K\n\u{200b}"),
             ("ls \\u{1b}[2K\n\\u{200b}".to_owned(), true)
         );
+        assert_eq!(
+            pasteable("ls /tmp/a\u{fe0f}b"),
+            ("ls /tmp/a\\u{fe0f}b".to_owned(), true)
+        );
+    }
+
+    #[test]
+    fn a_multi_line_command_is_a_row_per_line() {
+        let p = Proposal {
+            command: "for f in *; do\n\techo \"$f\"\ndone".into(),
+            ..proposal()
+        };
+        let out = plain(&p, None);
+        assert!(
+            out.starts_with(" ▌ for f in *; do\n ▌ \\u{9}echo \"$f\"\n ▌ done\n"),
+            "{out}"
+        );
+        assert!(!out.contains("\\u{a}"));
     }
 
     #[test]

@@ -6,6 +6,6 @@ pub mod menu;
 pub mod tty;
 
 pub use menu::{
-    Key, Outcome, Style, Terminal, body, display, explain, menu, note, pasteable, prose, render,
+    Key, Outcome, Style, Terminal, body, explain, menu, note, pasteable, prose, render, say,
 };
 pub use tty::Tty;

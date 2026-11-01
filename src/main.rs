@@ -6,7 +6,7 @@ use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 use homunculus::config::Confirm;
 use homunculus::model::Request;
 use homunculus::provider::{Event, Host};
-use homunculus::ui::{Outcome, Style, Terminal, Tty, body, menu, note, pasteable, prose};
+use homunculus::ui::{Outcome, Style, Terminal, Tty, body, menu, pasteable, prose, say};
 use homunculus::{config, context, provider, run};
 
 #[derive(Parser)]
@@ -194,13 +194,13 @@ fn main_inner() -> anyhow::Result<ExitCode> {
                         let said = format!(
                             "copied to the clipboard with {tool}; no shell hook yet, so paste to run"
                         );
-                        tty.write(&(note(st, &said, tty.width()) + "\n"))?;
+                        say(&mut tty, st, &said)?;
                     }
                     Err(e) => {
                         if print_command(&cmd) {
-                            tty.write(&(note(st, NOT_EXACT, tty.width()) + "\n"))?;
+                            say(&mut tty, st, NOT_EXACT)?;
                         }
-                        tty.write(&(note(st, &e.to_string(), tty.width()) + "\n"))?;
+                        say(&mut tty, st, &e.to_string())?;
                     }
                 }
                 return Ok(ExitCode::SUCCESS);
