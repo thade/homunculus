@@ -34,7 +34,7 @@ max_retries = 2                 # on 429 / 5xx
 thinking = { type = "disabled" }   # e.g. Z.ai; Ollama wants think = false
 ```
 
-`HM_CONFIG=<path>` reads a different file instead, for trying a provider without touching the real config. The API key comes from the environment, never from this file: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` by default, or the variable named by `api_key_env`. The OpenAI-compatible provider works without one for local servers. The directory is created `0700`.
+`HM_CONFIG=<path>` reads a different file instead, for trying a provider without touching the real config; the file must exist. An unknown key is an error in either file. The API key comes from the environment, never from this file: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` by default, or the variable named by `api_key_env`. The OpenAI-compatible provider works without one for local servers. The directory is created `0700`.
 
 ### host.md
 

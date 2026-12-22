@@ -1,6 +1,6 @@
 //! `~/.homunculus/config.toml`. Missing file means defaults. See docs/data_model.md.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -16,7 +16,7 @@ pub enum Confirm {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub confirm: Confirm,
     /// Steps kept per session.
@@ -43,16 +43,25 @@ pub fn dir() -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(home).join(".homunculus"))
 }
 
-/// Load config.toml if it exists, else defaults. A malformed file is an error,
-/// not a silent fallback. `HM_CONFIG` names another file, for trying providers.
+/// Load config.toml if it exists, else defaults. A malformed file or an
+/// unknown key is an error, not a silent fallback. `HM_CONFIG` names another
+/// file, for trying providers, and that one must exist: the defaults would
+/// send a request meant for a local model to a remote one.
 pub fn load() -> anyhow::Result<Config> {
-    let path = match std::env::var_os("HM_CONFIG") {
-        Some(p) => PathBuf::from(p),
-        None => dir()?.join("config.toml"),
-    };
-    match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
+    match std::env::var_os("HM_CONFIG") {
+        Some(p) => read(Path::new(&p))?
+            .ok_or_else(|| anyhow::anyhow!("HM_CONFIG names a missing file: {}", p.display())),
+        None => Ok(read(&dir()?.join("config.toml"))?.unwrap_or_default()),
+    }
+}
+
+/// `None` if there is no such file.
+fn read(path: &Path) -> anyhow::Result<Option<Config>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text)
+            .map(Some)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(anyhow::anyhow!("{}: {e}", path.display())),
     }
 }
@@ -115,5 +124,12 @@ mod tests {
     fn bad_value_is_an_error() {
         assert!(toml::from_str::<Config>("[provider]\neffort = \"lots\"").is_err());
         assert!(toml::from_str::<Config>("confirm = \"promt\"").is_err());
+    }
+
+    #[test]
+    fn unknown_key_is_an_error() {
+        assert!(toml::from_str::<Config>("confrim = \"menu\"").is_err());
+        let err = toml::from_str::<Config>("[provider]\nbase_ulr = \"x\"").unwrap_err();
+        assert!(err.to_string().contains("base_ulr"), "{err}");
     }
 }

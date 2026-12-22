@@ -157,7 +157,7 @@ pub enum Error {
 
 /// The `[provider]` table of config.toml.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub kind: Kind,
     pub model: String,
