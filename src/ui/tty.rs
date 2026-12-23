@@ -4,8 +4,9 @@
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
+use std::time::Duration;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, read};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, poll, read};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode, size};
 
 use super::menu::{Key, Terminal};
@@ -53,10 +54,17 @@ impl Drop for RawGuard {
     }
 }
 
+/// How long `discard_input` waits for one more key before calling the input
+/// empty. Not zero: crossterm's `poll` returns without reading at zero.
+const DRAIN: Duration = Duration::from_millis(10);
+
+/// A key held with anything but Shift is a different key: Ctrl-Y must not
+/// count as the `y` that runs a command.
 fn decode(ev: KeyEvent) -> Key {
     let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
     match ev.code {
         KeyCode::Char('c') | KeyCode::Char('d') if ctrl => Key::CtrlC,
+        _ if !(ev.modifiers - KeyModifiers::SHIFT).is_empty() => Key::Other,
         KeyCode::Char(c) => Key::Char(c),
         KeyCode::Enter => Key::Enter,
         KeyCode::Tab => Key::Tab,
@@ -76,6 +84,16 @@ impl Terminal for Tty {
                 return Ok(decode(ev));
             }
         }
+    }
+
+    /// Raw mode makes a half-typed line readable, and reading through
+    /// crossterm empties its own queue as well as the kernel's.
+    fn discard_input(&mut self) -> io::Result<()> {
+        let _raw = RawGuard::enter()?;
+        while poll(DRAIN)? {
+            read()?;
+        }
+        Ok(())
     }
 
     fn line(&mut self, prompt: &str) -> io::Result<Option<String>> {
@@ -102,6 +120,30 @@ impl Terminal for Tty {
         match size() {
             Ok((c, _)) if c > 0 => usize::from(c),
             _ => 80,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_shift_may_be_held_with_a_key() {
+        let key = |code, mods| decode(KeyEvent::new(code, mods));
+        let y = KeyCode::Char('y');
+        assert_eq!(key(y, KeyModifiers::NONE), Key::Char('y'));
+        assert_eq!(key(KeyCode::Char('Y'), KeyModifiers::SHIFT), Key::Char('Y'));
+        for mods in [
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        ] {
+            assert_eq!(key(y, mods), Key::Other, "{mods:?}");
+            assert_eq!(key(KeyCode::Enter, mods), Key::Other, "{mods:?}");
+        }
+        for c in ['c', 'd'] {
+            assert_eq!(key(KeyCode::Char(c), KeyModifiers::CONTROL), Key::CtrlC);
         }
     }
 }

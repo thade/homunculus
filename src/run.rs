@@ -3,23 +3,70 @@
 //! integration) replaces this with a line of JSON on fd 3.
 
 use std::io::{self, Write};
-use std::process::{Command, Stdio};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Command, ExitStatus, Stdio};
+
+/// Ignores Ctrl-C and Ctrl-\ in this process until dropped, as system(3)
+/// does. The terminal sends them to the command too, and it decides what they
+/// mean: were hm to die first, the shell would take the terminal back from a
+/// pager or REPL that is still using it.
+struct IgnoreInterrupts {
+    int: libc::sighandler_t,
+    quit: libc::sighandler_t,
+}
+
+impl IgnoreInterrupts {
+    fn new() -> Self {
+        // SAFETY: SIG_IGN installs no handler, so no code of ours runs in one.
+        unsafe {
+            Self {
+                int: libc::signal(libc::SIGINT, libc::SIG_IGN),
+                quit: libc::signal(libc::SIGQUIT, libc::SIG_IGN),
+            }
+        }
+    }
+
+    /// Runs `cmd` with the signals as they were before: an ignored signal
+    /// would stay ignored in the command, and Ctrl-C could not stop it.
+    fn status(&self, cmd: &mut Command) -> io::Result<ExitStatus> {
+        let (int, quit) = (self.int, self.quit);
+        // SAFETY: signal(2) is async-signal-safe, so it may run after fork.
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::signal(libc::SIGINT, int);
+                libc::signal(libc::SIGQUIT, quit);
+                Ok(())
+            });
+        }
+        cmd.status()
+    }
+}
+
+impl Drop for IgnoreInterrupts {
+    fn drop(&mut self) {
+        // SAFETY: puts back what `new` found.
+        unsafe {
+            libc::signal(libc::SIGINT, self.int);
+            libc::signal(libc::SIGQUIT, self.quit);
+        }
+    }
+}
 
 /// Run under `bash -c` (the model writes bash syntax; `sh` is dash on Debian
 /// and rejects it), falling back to `sh` where bash is absent. Terminal is
 /// inherited. Returns the exit code; a signal death maps to 128 + signal, as
-/// shells do.
+/// shells do. Ctrl-C while it runs is the command's to handle.
 pub fn run(cmd: &str) -> io::Result<i32> {
-    let status = match Command::new("bash").arg("-c").arg(cmd).status() {
+    let signals = IgnoreInterrupts::new();
+    let status = match signals.status(Command::new("bash").arg("-c").arg(cmd)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            Command::new("sh").arg("-c").arg(cmd).status()?
+            signals.status(Command::new("sh").arg("-c").arg(cmd))?
         }
         other => other?,
     };
-    Ok(status.code().unwrap_or_else(|| {
-        use std::os::unix::process::ExitStatusExt;
-        128 + status.signal().unwrap_or(0)
-    }))
+    Ok(status
+        .code()
+        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
 }
 
 /// First clipboard tool found on `$PATH`. Returns its name.

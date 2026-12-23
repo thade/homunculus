@@ -52,11 +52,16 @@ enum Shell {
     Bash,
 }
 
-/// What the binary gives the provider. Lookups are not enabled yet; retries
+/// What the binary gives the provider. No lookups until there is a parser to
+/// check them (docs/design.md § Safe lookups), so none are offered; retries
 /// are shown on stderr so the user knows why nothing is happening.
 struct CliHost;
 
 impl Host for CliHost {
+    fn can_lookup(&self) -> bool {
+        false
+    }
+
     fn lookup(&mut self, _command: &str) -> Result<String, String> {
         Err("lookups are not enabled yet".into())
     }

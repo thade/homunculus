@@ -24,6 +24,9 @@ set fake {HM_FAKE_PROPOSAL="$FAKE"}
 # A command with a control character in it, for the raw-or-escaped split.
 set env(CTL) {{"command":"echo CTL\u001b[2KEND","explanation":"","warnings":[]}}
 set ctl {HM_FAKE_PROPOSAL="$CTL"}
+# A command that handles Ctrl-C itself and carries on.
+set env(TRAP) {{"command":"trap 'echo GOT_INT' INT; echo READY; sleep 5; exit 7","explanation":"","warnings":["a warning"]}}
+set trap {HM_FAKE_PROPOSAL="$TRAP"}
 # The temp config for the prompt case; removed however the script ends.
 set cfg [exec mktemp]
 exit -onexit {exec rm -f $cfg}
@@ -53,6 +56,37 @@ need "$ "
 send "stty -a | grep -q ' echo ' && echo ECHO_RESTORED_2\r"
 need "ECHO_RESTORED_2"
 
+# A y typed before the menu is up does not answer it: ? still gets its
+# explanation, which it could not if the command had run.
+send "sleep 1; $fake $hm say hi\r"
+sleep 0.3
+send "y"
+need "a warning"
+send "?"
+need "prints a marker"
+send "q"
+need "$ "
+
+# The menu reads the terminal, not stdin, so a pipe into hm is fine.
+send "echo data | $fake $hm say hi\r"
+need "a warning"
+send "?"
+need "prints a marker"
+send "q"
+need "$ "
+
+# Ctrl-C goes to the command, and hm outlives it to pass on its exit code.
+send "$trap $hm say hi; echo EXIT=\$?\r"
+need "a warning"
+send "y"
+need "READY"
+# Let the sleep start, so that Ctrl-C ends it rather than coming before it.
+sleep 0.3
+send "\003"
+need "GOT_INT"
+need "EXIT=7"
+need "$ "
+
 # confirm = "prompt": no keys, but the proposal is still drawn, warnings and
 # all, and the binary returns to the shell on its own. The command goes to
 # the clipboard on this path, so PATH holds no clipboard tool: the fallback
@@ -73,6 +107,11 @@ need "not exact"
 need "$ "
 send "$ctl $hm -n say hi | cat -v\r"
 need "CTL^\[\[2KEND"
+need "$ "
+
+# HM_CONFIG naming no file is an error, not the default provider.
+send "HM_CONFIG=/nonexistent/hm.toml $fake $hm -n say hi\r"
+need "names a missing file"
 need "$ "
 
 send "exit\r"
