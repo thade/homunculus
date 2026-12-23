@@ -3,6 +3,7 @@ pub mod context;
 pub mod hook;
 pub mod model;
 pub mod provider;
+pub mod redact;
 pub mod risk;
 pub mod run;
 pub mod ui;

@@ -37,6 +37,7 @@ pub fn system(ctx: &Context, protocol: &str, lookups: bool) -> String {
          Loops over files must redirect stdin from /dev/null. \
          A follow-up builds on the most recent step: reuse its command if that command only reads; \
          if it wrote anything, reuse only the read-only part before the first write and never re-run the write. \
+         `[redacted]` stands for a secret that was left out: write it as it is where the secret goes, and the user will fill it in. \
          {data}\n\n",
     );
     let _ = write!(s, "# Host\n{}\n\n", ctx.host);
@@ -197,6 +198,14 @@ mod tests {
         assert!(s.contains("```\na.mp3\nb.mp3\n```"));
         assert!(s.contains("exit=0"));
         assert!(s.contains("bash/POSIX sh syntax"));
+    }
+
+    #[test]
+    fn the_prompts_own_words_are_not_taken_for_a_secret() {
+        for lookups in [false, true] {
+            let s = system(&Context::default(), TOOLS_WITH_LOOKUP, lookups);
+            assert_eq!(crate::redact::redact(&s), s);
+        }
     }
 
     #[test]

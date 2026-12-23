@@ -7,6 +7,7 @@ use homunculus::config::Confirm;
 use homunculus::hook::{self, Action, Hook};
 use homunculus::model::{Context, Proposal, Request, Tier};
 use homunculus::provider::{Event, Host, Provider};
+use homunculus::redact::{self, redact};
 use homunculus::risk::{self, Risk};
 use homunculus::ui::{
     Outcome, Style, Terminal, Thinking, Tty, badge, body, menu, pasteable, prose, say,
@@ -103,6 +104,10 @@ const NOT_EXACT: &str = "hidden characters are shown as escapes: the printed com
 const NO_HOOK: &str = "this only affects the shell it runs in, which ends with it; \
      to run it in yours, add eval \"$(hm --init zsh)\" to ~/.zshrc";
 
+/// Said when the request had a secret in it.
+const LEFT_OUT: &str = "what looks like a secret was not sent; if the command needs it, \
+     you fill it in at the prompt";
+
 /// Said when a command starts: it may take long to print anything.
 const RUNNING: &str = "running… (Ctrl-C stops it)";
 
@@ -129,10 +134,13 @@ fn propose(
     ctx: &Context,
     tty: Option<&mut Tty>,
 ) -> anyhow::Result<Proposal> {
+    if redact(&req.text) != req.text {
+        eprintln!("hm: {LEFT_OUT}");
+    }
     let mut host = CliHost {
         thinking: tty.map(|t| Thinking::new(t)),
     };
-    let proposal = provider.propose(req, ctx, &mut host)?;
+    let proposal = with_gaps(provider.propose(req, ctx, &mut host)?);
     let risk = risk::of(&proposal);
     if !req.read_only || risk.tier == Tier::Read {
         return Ok(proposal);
@@ -143,7 +151,16 @@ fn propose(
         risk.reasons.join("; ")
     );
     let again = provider::refine(req, &proposal.command, &change);
-    Ok(provider.propose(&again, ctx, &mut host)?)
+    Ok(with_gaps(provider.propose(&again, ctx, &mut host)?))
+}
+
+/// A secret that was kept from the model is a gap in its command, for the
+/// user to fill in like any other: it cannot run as it is.
+fn with_gaps(mut p: Proposal) -> Proposal {
+    if p.command.contains(redact::MARK) && !p.placeholders.iter().any(|g| g == redact::MARK) {
+        p.placeholders.push(redact::MARK.into());
+    }
+    p
 }
 
 /// The cap of `--ro`, on whatever is about to be shown or printed.
@@ -218,7 +235,7 @@ fn main_inner() -> anyhow::Result<ExitCode> {
     let (provider, mut proposal) = match std::env::var("HM_FAKE_PROPOSAL") {
         Ok(json) => {
             drop(tty.as_mut().map(|t| Thinking::new(t)));
-            (None, serde_json::from_str(&json)?)
+            (None, with_gaps(serde_json::from_str(&json)?))
         }
         Err(_) => {
             let p = provider::from_config(&cfg.provider)?;

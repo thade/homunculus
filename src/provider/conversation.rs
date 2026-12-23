@@ -5,6 +5,7 @@
 use crate::model::{Context, Proposal, Request};
 use crate::provider::http::{Caller, Transport};
 use crate::provider::{Call, Config, Error, Host, Provider, ToolResult, Turn, Wire, prompt};
+use crate::redact::redact;
 
 /// Turns with a bad call (an unknown tool, malformed arguments, a lookup past
 /// the limit) tolerated per request. Each is reported back so the model can
@@ -89,8 +90,9 @@ impl Provider for Conversation {
         host: &mut dyn Host,
     ) -> Result<Proposal, Error> {
         let offer = self.offers_lookups(host);
-        let system = prompt::system(ctx, self.wire.protocol(offer), offer);
-        let mut history = vec![self.wire.user(&prompt::user(req))];
+        // All that goes out is one of these two or a lookup's output, below.
+        let system = redact(&prompt::system(ctx, self.wire.protocol(offer), offer));
+        let mut history = vec![self.wire.user(&redact(&prompt::user(req)))];
         let mut lookups = 0;
         let mut strikes = 0;
         let mut nudged = false;
@@ -132,7 +134,7 @@ impl Provider for Conversation {
                 };
                 results.push(ToolResult {
                     id: call.id,
-                    content,
+                    content: redact(&content),
                     is_error,
                 });
             }
@@ -296,6 +298,32 @@ mod tests {
             sent[0]["messages"],
             json!([{"role": "user", "content": "list mp3s"}])
         );
+    }
+
+    #[test]
+    fn nothing_goes_out_with_a_secret_in_it() {
+        let secret = "DB_PASSWORD=hunter2";
+        let (fake, sent) = Fake::ok_recording(&[calls(&[lookup("a")]), calls(&[propose("b")])]);
+        let req = Request {
+            text: format!("run it with {secret}"),
+            follow_up: false,
+            read_only: false,
+        };
+        let ctx = Context {
+            ls: secret.into(),
+            practices: secret.into(),
+            cwd: secret.into(),
+            ..Default::default()
+        };
+        let mut host = RecordingHost {
+            lookup_result: Ok(secret.into()),
+            ..Default::default()
+        };
+        conversation(fake).propose(&req, &ctx, &mut host).unwrap();
+        let sent = Value::from(sent.take()).to_string();
+        assert!(!sent.contains("hunter2"), "{sent}");
+        // The system prompt and the request twice, the lookup's output once.
+        assert_eq!(sent.matches("DB_PASSWORD=[redacted]").count(), 9, "{sent}");
     }
 
     #[test]

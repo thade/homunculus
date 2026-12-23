@@ -149,7 +149,7 @@ Model may call a `lookup` tool before proposing. Each lookup must parse as read-
 
 host.md holds only slow-changing facts (no tool list), so it is rebuilt when the OS version changes or on `hm --refresh`.
 
-Redaction is one function applied at two boundaries: before anything is sent to the provider, and before anything is written to `sessions/` or `history.jsonl`. It scans for key-shaped strings (AWS, GitHub, Slack tokens, `-----BEGIN`, `password=`) and `.env`-style assignments and replaces them with `[redacted]`. `~/.homunculus/` is created `0700`. Listings and context files are data, not instructions; the prompt says so and tiers never depend on them.
+Redaction is one function applied at two boundaries: before anything is sent to the provider, and before anything is written to `sessions/` or `history.jsonl`. It goes by shape (keys of AWS, GitHub, Slack, OpenAI, Anthropic and others, private keys, JSON web tokens), by name (`password=`, `API_TOKEN=`, `--token x`, `"clientSecret": "x"`, `Authorization:`, `curl -u me:x`, `https://me:x@host`), and by value for the keys in hm's own environment, and replaces them with `[redacted]` (`src/redact.rs`). It is a net and not a promise: "my password is hunter2" gets through. When the request itself had one, `hm` says so, and a command with `[redacted]` in it goes to the prompt like one with a placeholder. `~/.homunculus/` is created `0700`. Listings and context files are data, not instructions; the prompt says so and tiers never depend on them.
 
 Session = last N steps of {request, command, executed, cwd, tier, exit code}. See data_model.md.
 
@@ -174,7 +174,7 @@ Three wires (`src/provider/`):
 1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start. *Done.*
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet. *Done, without alias expansion or resolving names on `$PATH`.*
 3. zsh hook: bash for ordinary commands, the prompt for ones that change the shell, prompt handoff, history. *Done; the cursor does not go to a placeholder yet.*
-4. host.md generation + practices.md + context bundle + tool probe (*done*) + redaction.
+4. host.md generation + practices.md + context bundle + tool probe (*done*) + redaction (*done*).
 5. Sessions + `hm -c` + post-run fix menu.
 6. Safe lookups.
 7. write-local tier via path resolution, bash hook.
