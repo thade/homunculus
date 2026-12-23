@@ -1,16 +1,20 @@
-//! Talking to a model. One trait, two wire formats. See docs/design.md § Providers.
+//! Talking to a model. One tool loop, three wire formats. See docs/design.md
+//! § Providers.
 //!
-//! The provider owns the tool loop: send the request, run any `lookup` calls the
-//! model makes through the [`Host`] the binary supplies, retry transient HTTP
-//! failures, and return the final `Proposal`. The binary owns everything the
-//! loop must not: the lookup allowlist, time limits, redaction of what goes out,
-//! and parsing of what comes back. Anything the user should see while the loop
-//! runs (a retry, a lookup) goes through [`Host::notify`].
+//! [`conversation`] is the loop: send the request, run any `lookup` calls the
+//! model makes through the [`Host`] the binary supplies, and return the final
+//! `Proposal`. A [`Wire`] is what differs between APIs, and [`http`] sends and
+//! retries. The binary owns everything the loop must not: the lookup
+//! allowlist, time limits, redaction of what goes out, and parsing of what
+//! comes back. Anything the user should see while the loop runs (a retry, a
+//! lookup) goes through [`Host::notify`].
 
 mod anthropic;
+mod conversation;
+mod http;
+mod json_reply;
 mod openai;
 mod prompt;
-mod session;
 
 use std::time::Duration;
 
@@ -19,21 +23,24 @@ use serde_json::Value;
 
 use crate::model::{Context, Proposal, Request};
 
-pub use anthropic::Anthropic;
-pub use openai::OpenAi;
+use anthropic::Anthropic;
+use conversation::Conversation;
+use http::{Http, HttpRequest};
+use json_reply::JsonReply;
+use openai::OpenAi;
 pub use prompt::refine;
 
 // ---------------------------------------------------------------------------
-// Wire: what differs between formats. The loop (to come) owns the policy —
-// lookups, strikes, nudges — and treats everything below as opaque.
+// Wire: what differs between formats. The loop owns the policy (lookups,
+// strikes, nudges) and treats messages and ids as opaque.
 
 /// One message of the conversation, in the wire's own JSON shape. The loop
 /// stores these and hands them back unchanged; only the wire that made a
 /// message ever reads it.
-pub type Message = Value;
+pub(crate) type Message = Value;
 
 /// One tool call the model made in its turn.
-pub struct Call {
+pub(crate) struct Call {
     /// The server's id for this call, echoed back verbatim with its result.
     pub id: String,
     /// `lookup` or `propose`, or something the model made up.
@@ -46,34 +53,34 @@ pub struct Call {
 
 /// What the model did with its turn. Refusal and truncation are not turns;
 /// `Wire::decode` returns them as `Error`.
-pub enum Turn {
+pub(crate) enum Turn {
     /// It called tools. `assistant` is its whole message, to be appended to
     /// the history as-is (thinking blocks included) before any results.
     Calls {
         assistant: Message,
         calls: Vec<Call>,
     },
-    /// It answered in text without calling a tool.
-    Text { assistant: Message },
+    /// It called nothing. `assistant` is `None` when there is no message
+    /// worth keeping: APIs reject an empty one, or one cut off mid-schema.
+    Text { assistant: Option<Message> },
 }
 
 /// The outcome of running one call, to send back.
-pub struct ToolResult {
+pub(crate) struct ToolResult {
     pub id: String,
     pub content: String,
     pub is_error: bool,
 }
 
-/// One outgoing HTTP request, ready for `Transport::post`.
-pub struct HttpRequest {
-    pub url: String,
-    pub headers: Vec<(String, String)>,
-    pub body: Value,
-}
-
 /// A wire format: Anthropic Messages, OpenAI chat completions, or the plain
 /// JSON reply protocol. Stateless; everything it needs is set at construction.
-pub trait Wire {
+pub(crate) trait Wire {
+    /// How the model is to look things up and answer, for the system prompt.
+    fn protocol(&self) -> &'static str;
+
+    /// Sent once when the model ends a turn without looking up or answering.
+    fn nudge(&self) -> &'static str;
+
     /// The request for the next turn, `extra` already merged into the body.
     fn request(&self, system: &str, history: &[Message]) -> HttpRequest;
 
@@ -85,7 +92,7 @@ pub trait Wire {
     /// all in one user message, OpenAI sends one `tool` message each).
     fn results(&self, results: Vec<ToolResult>) -> Vec<Message>;
 
-    /// A plain user message, for the nudge.
+    /// A plain user message: the request, or the nudge.
     fn user(&self, text: &str) -> Message;
 }
 
@@ -149,6 +156,8 @@ pub enum Error {
     NoProposal,
     #[error("model exceeded {0} lookups")]
     TooManyLookups(usize),
+    #[error("model called an unknown tool: {0}")]
+    UnknownTool(String),
     #[error("could not parse model reply: {0}")]
     Parse(String),
     #[error("{0} is not set")]
@@ -227,143 +236,17 @@ impl Default for Config {
 }
 
 pub fn from_config(cfg: &Config) -> Result<Box<dyn Provider>, Error> {
-    Ok(match cfg.kind {
-        Kind::Anthropic => Box::new(Anthropic::new(cfg)?),
-        Kind::OpenAi => Box::new(OpenAi::new(cfg)?),
-    })
+    let wire: Box<dyn Wire> = match cfg.kind {
+        Kind::Anthropic => Box::new(Anthropic::from_env(cfg)?),
+        Kind::OpenAi if cfg.json_fallback => Box::new(JsonReply::from_env(cfg)),
+        Kind::OpenAi => Box::new(OpenAi::from_env(cfg)),
+    };
+    let http = Http::new(Duration::from_secs(cfg.timeout_s))?;
+    Ok(Box::new(Conversation::new(cfg, wire, Box::new(http))))
 }
 
 fn key_from_env(var: &str) -> Result<String, Error> {
     std::env::var(var).map_err(|_| Error::MissingKey(var.to_owned()))
-}
-
-// ---------------------------------------------------------------------------
-// Transport: the one place HTTP happens, so the loops can be tested without it.
-
-pub(crate) struct Response {
-    pub status: u16,
-    pub body: String,
-    /// `Retry-After` in seconds, if the server sent one.
-    pub retry_after: Option<u64>,
-}
-
-pub(crate) trait Transport {
-    fn post(&self, url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Response, Error>;
-}
-
-pub(crate) struct Http {
-    client: reqwest::blocking::Client,
-}
-
-impl Http {
-    pub fn new(timeout: Duration) -> Result<Self, Error> {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(timeout)
-            .build()?;
-        Ok(Self { client })
-    }
-}
-
-impl Transport for Http {
-    fn post(&self, url: &str, headers: &[(&str, &str)], body: &Value) -> Result<Response, Error> {
-        let mut req = self.client.post(url).json(body);
-        for (k, v) in headers {
-            req = req.header(*k, *v);
-        }
-        let resp = req.send()?;
-        let status = resp.status().as_u16();
-        let retry_after = resp
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse().ok());
-        let body = resp.text()?;
-        Ok(Response {
-            status,
-            body,
-            retry_after,
-        })
-    }
-}
-
-/// Shared by both providers: post, retry on transient failures (telling the
-/// host each time), reject non-2xx, parse JSON.
-pub(crate) struct Caller {
-    pub transport: Box<dyn Transport>,
-    pub max_retries: u32,
-}
-
-impl Caller {
-    pub fn call(
-        &self,
-        host: &mut dyn Host,
-        url: &str,
-        headers: &[(&str, &str)],
-        body: &Value,
-    ) -> Result<Value, Error> {
-        let mut attempt = 0;
-        loop {
-            let resp = match self.transport.post(url, headers, body) {
-                Ok(r) => r,
-                Err(Error::Http(e)) if is_transient_network(&e) && attempt < self.max_retries => {
-                    attempt += 1;
-                    let delay = backoff(attempt, None);
-                    host.notify(Event::Retrying {
-                        cause: Cause::Network(e.to_string()),
-                        attempt,
-                        delay,
-                    });
-                    std::thread::sleep(delay);
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            if is_transient(resp.status) && attempt < self.max_retries {
-                attempt += 1;
-                let delay = backoff(attempt, resp.retry_after);
-                host.notify(Event::Retrying {
-                    cause: Cause::Status(resp.status),
-                    attempt,
-                    delay,
-                });
-                std::thread::sleep(delay);
-                continue;
-            }
-            if !(200..300).contains(&resp.status) {
-                return Err(Error::Api {
-                    status: resp.status,
-                    body: truncate(resp.body, 500),
-                });
-            }
-            return serde_json::from_str(&resp.body).map_err(|e| Error::Parse(e.to_string()));
-        }
-    }
-}
-
-fn is_transient(status: u16) -> bool {
-    matches!(status, 429 | 500 | 502 | 503 | 529)
-}
-
-/// Anything that might succeed on a second try. Builder errors never will.
-fn is_transient_network(e: &reqwest::Error) -> bool {
-    !e.is_builder() && !e.is_redirect()
-}
-
-/// `Retry-After` if given, else 2, 4, 8… seconds, capped at 30.
-fn backoff(attempt: u32, retry_after: Option<u64>) -> Duration {
-    Duration::from_secs(retry_after.unwrap_or(1u64 << attempt.min(5)).min(30))
-}
-
-fn truncate(mut s: String, max: usize) -> String {
-    if s.len() > max {
-        let cut = (0..=max)
-            .rev()
-            .find(|&i| s.is_char_boundary(i))
-            .unwrap_or(0);
-        s.truncate(cut);
-        s.push('…');
-    }
-    s
 }
 
 #[cfg(test)]
@@ -373,6 +256,7 @@ pub(crate) mod testing {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use super::http::{Response, Transport};
     use super::*;
 
     /// Every request body the provider sent, shared with the test.
@@ -415,13 +299,8 @@ pub(crate) mod testing {
     }
 
     impl Transport for Fake {
-        fn post(
-            &self,
-            _url: &str,
-            _headers: &[(&str, &str)],
-            body: &Value,
-        ) -> Result<Response, Error> {
-            self.sent.borrow_mut().push(body.clone());
+        fn post(&self, req: &HttpRequest) -> Result<Response, Error> {
+            self.sent.borrow_mut().push(req.body.clone());
             let mut r = self.responses.borrow_mut();
             assert!(
                 !r.is_empty(),
@@ -429,6 +308,17 @@ pub(crate) mod testing {
             );
             Ok(r.remove(0))
         }
+    }
+
+    pub fn req() -> (Request, Context) {
+        (
+            Request {
+                text: "list mp3s".into(),
+                follow_up: false,
+                read_only: false,
+            },
+            Context::default(),
+        )
     }
 
     pub struct RecordingHost {
@@ -455,130 +345,5 @@ pub(crate) mod testing {
         fn notify(&mut self, event: Event) {
             self.events.push(event);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use testing::{Fake, RecordingHost};
-
-    #[test]
-    fn retries_transient_then_succeeds_and_reports() {
-        let caller = Caller {
-            transport: Fake::with(vec![
-                Response {
-                    status: 529,
-                    body: "overloaded".into(),
-                    retry_after: Some(0),
-                },
-                Response {
-                    status: 200,
-                    body: r#"{"ok":true}"#.into(),
-                    retry_after: None,
-                },
-            ]),
-            max_retries: 2,
-        };
-        let mut host = RecordingHost::default();
-        let v = caller.call(&mut host, "u", &[], &Value::Null).unwrap();
-        assert_eq!(v["ok"], true);
-        assert_eq!(
-            host.events,
-            vec![Event::Retrying {
-                cause: Cause::Status(529),
-                attempt: 1,
-                delay: Duration::from_secs(0)
-            }]
-        );
-    }
-
-    #[test]
-    fn gives_up_after_max_retries() {
-        let overloaded = || Response {
-            status: 429,
-            body: "slow down".into(),
-            retry_after: Some(0),
-        };
-        let caller = Caller {
-            transport: Fake::with(vec![overloaded(), overloaded()]),
-            max_retries: 1,
-        };
-        let mut host = RecordingHost::default();
-        let err = caller.call(&mut host, "u", &[], &Value::Null).unwrap_err();
-        assert!(matches!(err, Error::Api { status: 429, .. }));
-        assert_eq!(host.events.len(), 1);
-    }
-
-    #[test]
-    fn non_transient_errors_do_not_retry() {
-        let caller = Caller {
-            transport: Fake::with(vec![Response {
-                status: 400,
-                body: "bad".into(),
-                retry_after: None,
-            }]),
-            max_retries: 2,
-        };
-        let mut host = RecordingHost::default();
-        assert!(matches!(
-            caller.call(&mut host, "u", &[], &Value::Null),
-            Err(Error::Api { status: 400, .. })
-        ));
-        assert!(host.events.is_empty());
-    }
-
-    #[test]
-    fn backoff_never_overflows_and_caps() {
-        assert_eq!(backoff(1, None), Duration::from_secs(2));
-        assert_eq!(backoff(4, None), Duration::from_secs(16));
-        assert_eq!(backoff(64, None), Duration::from_secs(30));
-        assert_eq!(backoff(1, Some(90)), Duration::from_secs(30));
-        assert_eq!(backoff(1, Some(3)), Duration::from_secs(3));
-    }
-
-    #[test]
-    fn network_errors_are_retried_and_reported() {
-        struct Flaky(std::cell::Cell<u32>);
-        impl Transport for Flaky {
-            fn post(&self, _: &str, _: &[(&str, &str)], _: &Value) -> Result<Response, Error> {
-                self.0.set(self.0.get() + 1);
-                if self.0.get() == 1 {
-                    // A real reqwest error: an unreachable loopback port.
-                    let e = reqwest::blocking::Client::new()
-                        .get("http://127.0.0.1:9")
-                        .timeout(Duration::from_millis(200))
-                        .send()
-                        .unwrap_err();
-                    return Err(Error::Http(e));
-                }
-                Ok(Response {
-                    status: 200,
-                    body: "{}".into(),
-                    retry_after: Some(0),
-                })
-            }
-        }
-        let caller = Caller {
-            transport: Box::new(Flaky(std::cell::Cell::new(0))),
-            max_retries: 1,
-        };
-        let mut host = RecordingHost::default();
-        // The retry sleeps backoff(1) = 2s; acceptable for one test.
-        caller.call(&mut host, "u", &[], &Value::Null).unwrap();
-        assert!(matches!(
-            host.events[0],
-            Event::Retrying {
-                cause: Cause::Network(_),
-                attempt: 1,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn truncate_respects_char_boundaries() {
-        assert_eq!(truncate("héllo".into(), 2), "h…");
-        assert_eq!(truncate("hi".into(), 5), "hi");
     }
 }

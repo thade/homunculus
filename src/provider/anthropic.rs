@@ -1,13 +1,10 @@
 //! Anthropic Messages API with native tool use.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 
-use crate::model::{Context, Proposal, Request};
 use crate::provider::{
-    Caller, Config, Effort, Error, Host, Http, Provider, Transport, key_from_env, merge_extra,
-    prompt,
+    Call, Config, Effort, Error, HttpRequest, Message, ToolResult, Turn, Wire, key_from_env,
+    merge_extra, prompt,
 };
 
 const URL: &str = "https://api.anthropic.com/v1/messages";
@@ -15,33 +12,25 @@ const VERSION: &str = "2026-10-21";
 /// A ceiling, not a cost. Thinking tokens count against it, so leave room.
 const MAX_TOKENS: u32 = 16_000;
 
-pub struct Anthropic {
-    caller: Caller,
+pub(crate) struct Anthropic {
     key: String,
     model: String,
     effort: Effort,
     extra: serde_json::Map<String, Value>,
-    max_lookups: usize,
 }
 
 impl Anthropic {
-    pub fn new(cfg: &Config) -> Result<Self, Error> {
-        let http = Http::new(Duration::from_secs(cfg.timeout_s))?;
+    pub fn from_env(cfg: &Config) -> Result<Self, Error> {
         let key = key_from_env(cfg.api_key_env.as_deref().unwrap_or("ANTHROPIC_API_KEY"))?;
-        Ok(Self::with_transport(cfg, Box::new(http), key))
+        Ok(Self::new(cfg, key))
     }
 
-    pub(crate) fn with_transport(cfg: &Config, transport: Box<dyn Transport>, key: String) -> Self {
+    pub fn new(cfg: &Config, key: String) -> Self {
         Self {
-            caller: Caller {
-                transport,
-                max_retries: cfg.max_retries,
-            },
             key,
             model: cfg.model.clone(),
             effort: cfg.effort.unwrap_or(Effort::Low),
             extra: cfg.extra.clone(),
-            max_lookups: cfg.max_lookups,
         }
     }
 
@@ -53,112 +42,106 @@ impl Anthropic {
              "input_schema": prompt::propose_schema(), "strict": true}
         ])
     }
+}
 
-    fn send(&self, host: &mut dyn Host, system: &str, messages: &[Value]) -> Result<Value, Error> {
+impl Wire for Anthropic {
+    fn protocol(&self) -> &'static str {
+        prompt::TOOLS
+    }
+
+    fn nudge(&self) -> &'static str {
+        prompt::TOOLS_NUDGE
+    }
+
+    fn request(&self, system: &str, history: &[Message]) -> HttpRequest {
         let mut body = json!({
             "model": self.model,
             "max_tokens": MAX_TOKENS,
             "system": system,
             "output_config": {"effort": self.effort},
             "tools": Self::tools(),
-            "messages": messages,
+            "messages": history,
         });
         merge_extra(&mut body, &self.extra);
-        let headers = [
-            ("x-api-key", self.key.as_str()),
-            ("anthropic-version", VERSION),
-        ];
-        self.caller.call(host, URL, &headers, &body)
-    }
-}
-
-impl Provider for Anthropic {
-    fn propose(
-        &self,
-        req: &Request,
-        ctx: &Context,
-        host: &mut dyn Host,
-    ) -> Result<Proposal, Error> {
-        let system = prompt::system(ctx);
-        let mut messages = vec![json!({"role": "user", "content": prompt::user(req)})];
-        let mut lookups = 0;
-        let mut nudged = false;
-
-        loop {
-            let reply = self.send(host, &system, &messages)?;
-
-            match reply["stop_reason"].as_str() {
-                Some("refusal") => {
-                    let cat = reply["stop_details"]["category"]
-                        .as_str()
-                        .map(str::to_owned);
-                    return Err(Error::Refusal(cat));
-                }
-                Some("max_tokens") => return Err(Error::Truncated),
-                _ => {}
-            }
-
-            // Echo the whole assistant turn back unchanged (thinking blocks included)
-            // before adding tool results.
-            let content = reply["content"].clone();
-            messages.push(json!({"role": "assistant", "content": content}));
-
-            let mut results = Vec::new();
-            for block in content.as_array().into_iter().flatten() {
-                if block["type"] != "tool_use" {
-                    continue;
-                }
-                let id = &block["id"];
-                match block["name"].as_str() {
-                    Some(prompt::PROPOSE) => return prompt::parse_proposal(&block["input"]),
-                    Some(prompt::LOOKUP) => {
-                        lookups += 1;
-                        if lookups > self.max_lookups {
-                            return Err(Error::TooManyLookups(self.max_lookups));
-                        }
-                        let cmd = prompt::lookup_arg(&block["input"])?;
-                        results.push(match host.lookup(cmd) {
-                            Ok(out) => json!({"type": "tool_result", "tool_use_id": id, "content": out}),
-                            Err(e) => json!({"type": "tool_result", "tool_use_id": id, "content": e, "is_error": true}),
-                        });
-                    }
-                    _ => results.push(json!({"type": "tool_result", "tool_use_id": id,
-                        "content": "unknown tool", "is_error": true})),
-                }
-            }
-
-            if results.is_empty() {
-                // Ended the turn with text only. One nudge, then give up.
-                if nudged {
-                    return Err(Error::NoProposal);
-                }
-                nudged = true;
-                messages.push(json!({"role": "user", "content": prompt::NUDGE}));
-                continue;
-            }
-            messages.push(json!({"role": "user", "content": results}));
+        HttpRequest {
+            url: URL.into(),
+            headers: vec![
+                ("x-api-key".into(), self.key.clone()),
+                ("anthropic-version".into(), VERSION.into()),
+            ],
+            body,
         }
+    }
+
+    fn decode(&self, reply: &Value) -> Result<Turn, Error> {
+        match reply["stop_reason"].as_str() {
+            Some("refusal") => {
+                let category = reply["stop_details"]["category"].as_str();
+                return Err(Error::Refusal(category.map(str::to_owned)));
+            }
+            Some("max_tokens" | "model_context_window_exceeded") => return Err(Error::Truncated),
+            // Models after Claude 5.5 give up on a strict schema this way. The
+            // reply is to be discarded, any calls in it included.
+            Some("schema_enforcement_failed") => return Ok(Turn::Text { assistant: None }),
+            _ => {}
+        }
+
+        let blocks = reply["content"].as_array().map_or(&[][..], Vec::as_slice);
+        let calls: Vec<Call> = blocks
+            .iter()
+            .filter(|b| b["type"] == "tool_use")
+            .map(|b| Call {
+                id: b["id"].as_str().unwrap_or_default().to_owned(),
+                name: b["name"].as_str().unwrap_or_default().to_owned(),
+                input: Ok(b["input"].clone()),
+            })
+            .collect();
+        // The whole turn goes back unchanged, thinking blocks included.
+        let assistant = json!({"role": "assistant", "content": blocks});
+        if !calls.is_empty() {
+            return Ok(Turn::Calls { assistant, calls });
+        }
+        let said_something = blocks
+            .iter()
+            .any(|b| b["type"] != "thinking" && b["type"] != "redacted_thinking");
+        Ok(Turn::Text {
+            assistant: said_something.then_some(assistant),
+        })
+    }
+
+    fn results(&self, results: Vec<ToolResult>) -> Vec<Message> {
+        let blocks: Vec<Value> = results
+            .into_iter()
+            .map(|r| {
+                let mut block =
+                    json!({"type": "tool_result", "tool_use_id": r.id, "content": r.content});
+                if r.is_error {
+                    block["is_error"] = json!(true);
+                }
+                block
+            })
+            .collect();
+        vec![json!({"role": "user", "content": blocks})]
+    }
+
+    fn user(&self, text: &str) -> Message {
+        json!({"role": "user", "content": text})
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::testing::{Fake, RecordingHost};
+    use crate::provider::http::Transport;
+    use crate::provider::testing::{Fake, RecordingHost, req};
+    use crate::provider::{Conversation, Provider};
 
-    fn provider(transport: Box<dyn Transport>) -> Anthropic {
-        Anthropic::with_transport(&Config::default(), transport, "test".into())
+    fn wire() -> Anthropic {
+        Anthropic::new(&Config::default(), "test".into())
     }
 
-    fn req() -> (Request, Context) {
-        (
-            Request {
-                text: "list mp3s".into(),
-                follow_up: false,
-                read_only: false,
-            },
-            Context::default(),
-        )
+    fn provider(transport: Box<dyn Transport>) -> Conversation {
+        Conversation::new(&Config::default(), Box::new(wire()), transport)
     }
 
     fn tool_use(name: &str, input: Value) -> Value {
@@ -247,20 +230,46 @@ mod tests {
     }
 
     #[test]
-    fn too_many_lookups() {
-        let lookup = json!({"stop_reason": "tool_use", "content": [tool_use(prompt::LOOKUP, json!({"command": "ls"}))]});
-        let p = provider(Fake::ok(&[
-            lookup.clone(),
-            lookup.clone(),
-            lookup.clone(),
-            lookup.clone(),
-            lookup.clone(),
-            lookup,
-        ]));
-        let (r, c) = req();
-        assert!(matches!(
-            p.propose(&r, &c, &mut RecordingHost::default()),
-            Err(Error::TooManyLookups(5))
-        ));
+    fn key_and_version_go_in_the_headers() {
+        let r = wire().request("s", &[]);
+        assert_eq!(r.url, URL);
+        assert!(r.headers.contains(&("x-api-key".into(), "test".into())));
+        assert!(
+            r.headers
+                .contains(&("anthropic-version".into(), VERSION.into()))
+        );
+    }
+
+    #[test]
+    fn replies_with_nothing_to_keep_are_not_echoed() {
+        for reply in [
+            json!({"stop_reason": "end_turn", "content": []}),
+            json!({"stop_reason": "end_turn", "content": [
+                {"type": "thinking", "thinking": "", "signature": "sig"}]}),
+            // A call that survived a failed schema must not be run.
+            json!({"stop_reason": "schema_enforcement_failed", "content": [
+                tool_use(prompt::LOOKUP, json!({"command": "ls"}))]}),
+        ] {
+            assert!(
+                matches!(wire().decode(&reply), Ok(Turn::Text { assistant: None })),
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn results_share_one_user_message() {
+        let result = |id: &str, is_error| ToolResult {
+            id: id.into(),
+            content: "out".into(),
+            is_error,
+        };
+        assert_eq!(
+            wire().results(vec![result("a", false), result("b", true)]),
+            [json!({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "a", "content": "out"},
+                {"type": "tool_result", "tool_use_id": "b", "content": "out", "is_error": true},
+            ]})]
+        );
     }
 }
