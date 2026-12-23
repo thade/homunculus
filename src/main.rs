@@ -5,9 +5,10 @@ use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 
 use homunculus::config::Confirm;
 use homunculus::hook::{self, Action, Hook};
-use homunculus::model::Request;
-use homunculus::provider::{Event, Host};
-use homunculus::ui::{Outcome, Style, Terminal, Tty, body, menu, pasteable, prose, say};
+use homunculus::model::{Context, Proposal, Request, Tier};
+use homunculus::provider::{Event, Host, Provider};
+use homunculus::risk::{self, Risk};
+use homunculus::ui::{Outcome, Style, Terminal, Tty, badge, body, menu, pasteable, prose, say};
 use homunculus::{config, context, provider, run};
 
 #[derive(Parser)]
@@ -53,9 +54,8 @@ enum Shell {
     Bash,
 }
 
-/// What the binary gives the provider. No lookups until there is a parser to
-/// check them (docs/design.md § Safe lookups), so none are offered; retries
-/// are shown on stderr so the user knows why nothing is happening.
+/// What the binary gives the provider. Lookups are not built yet
+/// (docs/design.md § Safe lookups), so none are offered; retries are shown on stderr so the user knows why nothing is happening.
 struct CliHost;
 
 impl Host for CliHost {
@@ -101,6 +101,34 @@ fn print_command(cmd: &str) -> bool {
         println!("{cmd}");
         false
     }
+}
+
+/// Asks the model. Under `--ro` a command that may write goes back once with
+/// the reasons.
+fn propose(provider: &dyn Provider, req: &Request, ctx: &Context) -> anyhow::Result<Proposal> {
+    let proposal = provider.propose(req, ctx, &mut CliHost)?;
+    let risk = risk::of(&proposal);
+    if !req.read_only || risk.tier == Tier::Read {
+        return Ok(proposal);
+    }
+    let change = format!(
+        "it must only read, and it was not recognised as read-only: {}. \
+         Use only plain read-only commands.",
+        risk.reasons.join("; ")
+    );
+    let again = provider::refine(req, &proposal.command, &change);
+    Ok(provider.propose(&again, ctx, &mut CliHost)?)
+}
+
+/// The cap of `--ro`, on whatever is about to be shown or printed.
+fn capped(req: &Request, p: &Proposal) -> anyhow::Result<Risk> {
+    let risk = risk::of(p);
+    if req.read_only && risk.tier != Tier::Read {
+        let why = prose(&risk.reasons.join("; "));
+        let (cmd, _) = pasteable(&p.command);
+        anyhow::bail!("--ro: the command may do more than read ({why}):\n{cmd}");
+    }
+    Ok(risk)
 }
 
 fn main() -> ExitCode {
@@ -159,10 +187,12 @@ fn main_inner() -> anyhow::Result<ExitCode> {
         Ok(json) => (None, serde_json::from_str(&json)?),
         Err(_) => {
             let p = provider::from_config(&cfg.provider)?;
-            let proposal = p.propose(&req, &ctx, &mut CliHost)?;
+            let proposal = propose(&*p, &req, &ctx)?;
             (Some(p), proposal)
         }
     };
+
+    let mut risk = capped(&req, &proposal)?;
 
     // -n, or no terminal: print the command and stop.
     let tty = if cli.print_only { None } else { Tty::open() };
@@ -177,6 +207,9 @@ fn main_inner() -> anyhow::Result<ExitCode> {
         // the warnings and the gaps go there, folded and escaped as the menu
         // would show them.
         if !cli.print_only {
+            if risk.tier != Tier::Read {
+                eprintln!("  {}", badge(&risk, None));
+            }
             for w in &proposal.warnings {
                 eprintln!("  ⚠ {}", prose(w));
             }
@@ -193,13 +226,12 @@ fn main_inner() -> anyhow::Result<ExitCode> {
         if hook.is_none() && hook::changes_shell(&proposal.command) {
             proposal.warnings.push(NO_HOOK.into());
         }
-        // No parser yet, so the tier is unknown and the menu rounds up.
         let outcome = if cfg.confirm == Confirm::Prompt {
             // No keys to press, but the proposal is shown the same way.
-            tty.write(&body(&proposal, None, st, tty.width(), tty.height()))?;
+            tty.write(&body(&proposal, &risk, st, tty.width(), tty.height()))?;
             Outcome::Prompt(proposal.command.clone())
         } else {
-            menu(&mut tty, &proposal, None)?
+            menu(&mut tty, &proposal, &risk)?
         };
 
         match outcome {
@@ -237,7 +269,8 @@ fn main_inner() -> anyhow::Result<ExitCode> {
                     anyhow::bail!("refine needs a model; unset HM_FAKE_PROPOSAL");
                 };
                 let again = provider::refine(&req, &proposal.command, &change);
-                proposal = provider.propose(&again, &ctx, &mut CliHost)?;
+                proposal = propose(&**provider, &again, &ctx)?;
+                risk = capped(&req, &proposal)?;
             }
             Outcome::Quit => return Ok(ExitCode::SUCCESS),
         }

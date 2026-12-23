@@ -4,13 +4,9 @@ Postponed on purpose. Nothing here changes the data model or the hook; each is a
 
 ## Risk tier table contents
 
-- Network programs (`curl`, `wget`, `gh api`, `git push`) are never read. Command substitution inside their arguments rounds up.
-- Precommand modifiers and quoting: `\rm`, `"ls"`, `command`, `builtin`, `exec`, `noglob`, `nocorrect`, `time`. Strip before resolving and expanding.
 - zsh global and suffix aliases (`$galiases`, `$saliases`) passed by the hook so the "global alias is opaque" rule can fire.
 - Alias and function lists streamed over stdin and cached by hash; oh-my-zsh lists approach `ARG_MAX` as argv.
-- GNU long-option abbreviation (`--del` for `--delete`): match prefixes, not exact strings.
 - write-local via symlinks: `realpath` the parent directory at tier time.
-- Read allowlist for common non-coreutils CLIs by subcommand (`docker ps`, `kubectl get`, `gh pr list`, `brew list`, `systemctl status`), seeded from the eval corpus, so `y` does not become the default keypress.
 - Track the rate of `y` confirmations from history as a sign the badge has become noise.
 
 ## Follow-ups
@@ -21,7 +17,7 @@ Postponed on purpose. Nothing here changes the data model or the hook; each is a
 
 ## Shell integration
 
-- `[p] preview`: a dry run is a per-program table (`rsync -n`, `rm` → `ls`), so it waits for the parser.
+- `[p] preview`: a dry run is a per-program table (`rsync -n`, `rm` → `ls`), which the parser now makes possible.
 - fish. The hook evals bash syntax in the user's shell, and fish cannot (`for … do … done`, `$(…)`, `${f%.*}`, `2>&1`). Running through `bash -c` loses `cd`, `export` and history; asking the model for fish syntax defeats the bash parser. Dropped until there is a plan.
 
 - bash `prompt` needs `bind -x`; setting `READLINE_LINE` from a plain function does nothing.

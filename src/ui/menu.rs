@@ -7,6 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::model::{Proposal, Tier};
+use crate::risk::Risk;
 
 /// One keypress, already decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,12 +84,12 @@ impl Style {
     }
 
     /// The tier's colour: green for read-only, red for privileged, yellow
-    /// for anything that writes or is unknown.
-    fn tier(self, tier: Option<Tier>, s: &str) -> String {
+    /// for anything that writes or might.
+    fn tier(self, tier: Tier, s: &str) -> String {
         match tier {
-            Some(Tier::Read) => self.paint("32", s),
-            Some(Tier::Privileged) => self.paint("31", s),
-            Some(Tier::WriteLocal | Tier::WriteWide) | None => self.yellow(s),
+            Tier::Read => self.paint("32", s),
+            Tier::Privileged => self.paint("31", s),
+            Tier::WriteLocal | Tier::WriteWide => self.yellow(s),
         }
     }
 
@@ -118,23 +119,38 @@ enum Confirm {
     TypedYes,
 }
 
-/// `None` means no parser has looked at the command: round up, as the design
-/// says for anything unknown.
-fn confirm_for(tier: Option<Tier>) -> Confirm {
+fn confirm_for(tier: Tier) -> Confirm {
     match tier {
-        Some(Tier::Read | Tier::WriteLocal) => Confirm::Enter,
-        Some(Tier::WriteWide) | None => Confirm::Y,
-        Some(Tier::Privileged) => Confirm::TypedYes,
+        Tier::Read | Tier::WriteLocal => Confirm::Enter,
+        Tier::WriteWide => Confirm::Y,
+        Tier::Privileged => Confirm::TypedYes,
     }
 }
 
-fn badge(tier: Option<Tier>) -> &'static str {
+/// The tier, how many lines the command has when that is worth saying, and
+/// the first few reasons it is not read-only.
+pub fn badge(risk: &Risk, lines: Option<usize>) -> String {
+    const SHOWN: usize = 3;
+    let mut s = label(risk.tier).to_owned();
+    if let Some(n) = lines {
+        s += &format!(" · {n} line{}", if n == 1 { "" } else { "s" });
+    }
+    if !risk.reasons.is_empty() {
+        let shown: Vec<_> = risk.reasons.iter().take(SHOWN).map(|r| prose(r)).collect();
+        s += &format!(": {}", shown.join("; "));
+        if risk.reasons.len() > SHOWN {
+            s += &format!("; and {} more", risk.reasons.len() - SHOWN);
+        }
+    }
+    s
+}
+
+fn label(tier: Tier) -> &'static str {
     match tier {
-        Some(Tier::Read) => "✓ read-only",
-        Some(Tier::WriteLocal) => "⚠ writes under this directory",
-        Some(Tier::WriteWide) => "⚠ write-wide",
-        Some(Tier::Privileged) => "‼ privileged",
-        None => "⚠ risk unknown (no parser yet)",
+        Tier::Read => "✓ read-only",
+        Tier::WriteLocal => "⚠ writes under this directory",
+        Tier::WriteWide => "⚠ write-wide",
+        Tier::Privileged => "‼ privileged",
     }
 }
 
@@ -430,7 +446,7 @@ fn row_from(
     )
 }
 
-fn bar(tier: Option<Tier>, st: Style) -> String {
+fn bar(tier: Tier, st: Style) -> String {
     format!(" {} ", st.tier(tier, "▌"))
 }
 
@@ -531,8 +547,8 @@ fn fold(groups: &[(usize, Vec<String>)], avail: usize) -> Option<(usize, usize, 
 /// on a terminal draws this, with or without the menu's keys after it.
 /// `height` is the terminal's: one row is kept for whatever follows the
 /// body, and a command that would still not fit is folded.
-pub fn body(p: &Proposal, tier: Option<Tier>, st: Style, width: usize, height: usize) -> String {
-    body_within(p, tier, st, width, height.saturating_sub(1))
+pub fn body(p: &Proposal, risk: &Risk, st: Style, width: usize, height: usize) -> String {
+    body_within(p, risk, st, width, height.saturating_sub(1))
 }
 
 /// `body` in at most `rows` rows where it can be: a command taller than the
@@ -542,7 +558,8 @@ pub fn body(p: &Proposal, tier: Option<Tier>, st: Style, width: usize, height: u
 /// So the first line, which is what a crafted command would push off the
 /// screen, and the last, which is what the user has just read, are both in
 /// view when the key is pressed.
-fn body_within(p: &Proposal, tier: Option<Tier>, st: Style, width: usize, rows: usize) -> String {
+fn body_within(p: &Proposal, risk: &Risk, st: Style, width: usize, rows: usize) -> String {
+    let tier = risk.tier;
     let bar = bar(tier, st);
     let room = width.saturating_sub(GUTTER).max(1);
     // A command with line breaks is drawn as it would be typed, a row per
@@ -592,9 +609,8 @@ fn body_within(p: &Proposal, tier: Option<Tier>, st: Style, width: usize, rows: 
         }
         s
     };
-    let plain = rest(badge(tier));
-    let s_ = if total_lines == 1 { "" } else { "s" };
-    let counted = rest(&format!("{} · {total_lines} line{s_}", badge(tier)));
+    let plain = rest(&badge(risk, None));
+    let counted = rest(&badge(risk, Some(total_lines)));
     let avail = |rest: &str| rows.saturating_sub(rest.lines().count());
 
     let mut s = String::new();
@@ -637,7 +653,7 @@ fn body_within(p: &Proposal, tier: Option<Tier>, st: Style, width: usize, rows: 
 
 /// The key hints, which wrap between keys and never inside one, a line each
 /// without the bar.
-fn hints(p: &Proposal, tier: Option<Tier>, st: Style, room: usize) -> Vec<String> {
+fn hints(p: &Proposal, tier: Tier, st: Style, room: usize) -> Vec<String> {
     let run = if !p.placeholders.is_empty() {
         ("⏎", "fill in at prompt")
     } else {
@@ -670,11 +686,11 @@ fn hints(p: &Proposal, tier: Option<Tier>, st: Style, room: usize) -> Vec<String
 /// The menu: the body, a blank row, and the key hints. The whole thing is
 /// drawn in at most `height` rows where the body can be folded to make it
 /// so, so the first line of the command is on screen beside the keys.
-pub fn render(p: &Proposal, tier: Option<Tier>, st: Style, width: usize, height: usize) -> String {
-    let bar = bar(tier, st);
+pub fn render(p: &Proposal, risk: &Risk, st: Style, width: usize, height: usize) -> String {
+    let bar = bar(risk.tier, st);
     let room = width.saturating_sub(GUTTER).max(1);
-    let hints = hints(p, tier, st, room);
-    let mut s = body_within(p, tier, st, width, height.saturating_sub(1 + hints.len()));
+    let hints = hints(p, risk.tier, st, room);
+    let mut s = body_within(p, risk, st, width, height.saturating_sub(1 + hints.len()));
     s.push_str(&bar);
     s.push('\n');
     for hint in hints {
@@ -715,14 +731,14 @@ pub fn say(t: &mut dyn Terminal, st: Style, s: &str) -> io::Result<()> {
 }
 
 /// Show the proposal and wait for a decision. Ignores keys that mean nothing.
-pub fn menu(t: &mut dyn Terminal, p: &Proposal, tier: Option<Tier>) -> io::Result<Outcome> {
+pub fn menu(t: &mut dyn Terminal, p: &Proposal, risk: &Risk) -> io::Result<Outcome> {
     // A command with placeholders cannot run as-is: the run keys hand it to
     // the prompt instead, and the menu stays so ? and r still work.
     let fill = !p.placeholders.is_empty();
     let need = if fill {
         Confirm::Enter
     } else {
-        confirm_for(tier)
+        confirm_for(risk.tier)
     };
     let cmd = || p.command.clone();
     let run = || {
@@ -735,7 +751,7 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, tier: Option<Tier>) -> io::Resul
     let st = Style::new(t.colour());
     // The model call takes seconds; a key pressed during it answers nothing.
     t.discard_input()?;
-    t.write(&render(p, tier, st, t.width(), t.height()))?;
+    t.write(&render(p, risk, st, t.width(), t.height()))?;
     loop {
         // Caps lock or an emphatic Y should still work.
         let key = match t.key()? {
@@ -843,24 +859,28 @@ mod tests {
         }
     }
 
+    fn wide() -> Risk {
+        Tier::WriteWide.into()
+    }
+
     /// The menu as text: no colour, a classic width, and rows enough that
     /// nothing is folded.
-    fn plain(p: &Proposal, tier: Option<Tier>) -> String {
-        render(p, tier, Style::new(false), 80, 200)
+    fn plain(p: &Proposal, tier: Tier) -> String {
+        render(p, &tier.into(), Style::new(false), 80, 200)
     }
 
     #[test]
     fn enter_runs_read_tier_only() {
         let mut t = Scripted::new(&[Key::Enter], &[]);
         assert_eq!(
-            menu(&mut t, &proposal(), Some(Tier::Read)).unwrap(),
+            menu(&mut t, &proposal(), &Tier::Read.into()).unwrap(),
             Outcome::Run("rm -rf build".into())
         );
 
-        // Unknown tier rounds up: Enter is refused, y runs.
+        // Anything more: Enter is refused, y runs.
         let mut t = Scripted::new(&[Key::Enter, Key::Char('y')], &[]);
         assert_eq!(
-            menu(&mut t, &proposal(), None).unwrap(),
+            menu(&mut t, &proposal(), &wide()).unwrap(),
             Outcome::Run("rm -rf build".into())
         );
     }
@@ -870,13 +890,16 @@ mod tests {
         // While the model was thinking.
         let mut t = Scripted::new(&[Key::Char('q')], &[]);
         t.early = vec![Key::Char('y')];
-        assert_eq!(menu(&mut t, &proposal(), None).unwrap(), Outcome::Quit);
+        assert_eq!(menu(&mut t, &proposal(), &wide()).unwrap(), Outcome::Quit);
 
         // Pasted along with a key that then read an empty line.
-        for (key, tier) in [('r', None), ('y', Some(Tier::Privileged))] {
+        for (key, tier) in [('r', Tier::WriteWide), ('y', Tier::Privileged)] {
             let mut t = Scripted::new(&[Key::Char(key), Key::Char('q')], &[Some("")]);
             t.with_line = vec![Key::Char('c')];
-            assert_eq!(menu(&mut t, &proposal(), tier).unwrap(), Outcome::Quit);
+            assert_eq!(
+                menu(&mut t, &proposal(), &tier.into()).unwrap(),
+                Outcome::Quit
+            );
         }
     }
 
@@ -887,7 +910,7 @@ mod tests {
             &[Some("no"), Some("yes")],
         );
         assert_eq!(
-            menu(&mut t, &proposal(), Some(Tier::Privileged)).unwrap(),
+            menu(&mut t, &proposal(), &Tier::Privileged.into()).unwrap(),
             Outcome::Run("rm -rf build".into())
         );
     }
@@ -899,32 +922,32 @@ mod tests {
             &[Some(" use trash ")],
         );
         assert_eq!(
-            menu(&mut t, &proposal(), None).unwrap(),
+            menu(&mut t, &proposal(), &wide()).unwrap(),
             Outcome::Refine("use trash".into())
         );
 
         // Empty refinement goes back to the menu.
         let mut t = Scripted::new(&[Key::Char('r'), Key::Char('c')], &[Some("")]);
         assert_eq!(
-            menu(&mut t, &proposal(), None).unwrap(),
+            menu(&mut t, &proposal(), &wide()).unwrap(),
             Outcome::Copy("rm -rf build".into())
         );
 
         let mut t = Scripted::new(&[Key::Tab], &[]);
         assert_eq!(
-            menu(&mut t, &proposal(), None).unwrap(),
+            menu(&mut t, &proposal(), &wide()).unwrap(),
             Outcome::Prompt("rm -rf build".into())
         );
 
         let mut t = Scripted::new(&[Key::Char('Y')], &[]);
         assert_eq!(
-            menu(&mut t, &proposal(), None).unwrap(),
+            menu(&mut t, &proposal(), &wide()).unwrap(),
             Outcome::Run("rm -rf build".into())
         );
 
         for k in [Key::Char('q'), Key::Char('Q'), Key::Esc, Key::CtrlC] {
             let mut t = Scripted::new(&[k], &[]);
-            assert_eq!(menu(&mut t, &proposal(), None).unwrap(), Outcome::Quit);
+            assert_eq!(menu(&mut t, &proposal(), &wide()).unwrap(), Outcome::Quit);
         }
     }
 
@@ -938,13 +961,13 @@ mod tests {
         };
         let mut t = Scripted::new(&[Key::Char('?'), Key::Enter], &[]);
         assert_eq!(
-            menu(&mut t, &p, None).unwrap(),
+            menu(&mut t, &p, &wide()).unwrap(),
             Outcome::Prompt("ssh <user>@<host>".into())
         );
 
         let mut t = Scripted::new(&[Key::Char('r')], &[Some("the host is nas.local")]);
         assert_eq!(
-            menu(&mut t, &p, None).unwrap(),
+            menu(&mut t, &p, &wide()).unwrap(),
             Outcome::Refine("the host is nas.local".into())
         );
     }
@@ -953,11 +976,29 @@ mod tests {
 
     #[test]
     fn warnings_show_unasked_and_the_explanation_waits_for_a_key() {
-        let out = plain(&proposal(), None);
+        let out = plain(&proposal(), Tier::WriteWide);
         assert!(out.contains("destructive"));
         assert!(!out.contains("removes the build dir"));
-        assert!(out.contains("risk unknown"));
+        assert!(out.contains("write-wide"));
         assert!(explain(&proposal(), Style::new(false), 80).contains("removes the build dir"));
+    }
+
+    #[test]
+    fn the_badge_says_why_escaped_and_briefly() {
+        let risk = |reasons: &[&str]| Risk {
+            tier: Tier::WriteWide,
+            reasons: reasons.iter().map(|r| (*r).to_owned()).collect(),
+        };
+        let out = |r: &Risk| render(&proposal(), r, Style::new(false), 80, 200);
+        assert!(
+            out(&risk(&["deletes files", "writes `x`"]))
+                .contains("write-wide: deletes files; writes `x`")
+        );
+        // The reasons quote the command, which the model wrote.
+        let crafted = out(&risk(&["writes `a\x1b[2K\nb`"]));
+        assert!(!crafted.contains('\x1b') && crafted.contains("\\u{1b}[2K"));
+        let many = out(&risk(&["one", "two", "three", "four", "five"]));
+        assert!(many.contains("three; and 2 more") && !many.contains("four"));
     }
 
     #[test]
@@ -970,17 +1011,16 @@ mod tests {
             assert_eq!(enter as u8 + y as u8 + yes as u8, 1, "{tier:?}: {out}");
             (enter, y, yes)
         };
-        assert_eq!(hint(Some(Tier::Read)), (true, false, false));
-        assert_eq!(hint(Some(Tier::WriteLocal)), (true, false, false));
-        assert_eq!(hint(Some(Tier::WriteWide)), (false, true, false));
-        assert_eq!(hint(Some(Tier::Privileged)), (false, false, true));
-        assert_eq!(hint(None), (false, true, false));
+        assert_eq!(hint(Tier::Read), (true, false, false));
+        assert_eq!(hint(Tier::WriteLocal), (true, false, false));
+        assert_eq!(hint(Tier::WriteWide), (false, true, false));
+        assert_eq!(hint(Tier::Privileged), (false, false, true));
 
         let p = Proposal {
             placeholders: vec!["host".into()],
             ..proposal()
         };
-        let fill = plain(&p, Some(Tier::Read));
+        let fill = plain(&p, Tier::Read);
         assert!(fill.contains("fill in at prompt") && fill.contains("fill in: host"));
     }
 
@@ -992,7 +1032,7 @@ mod tests {
             warnings: vec!["x\u{1b}[2Ky".into()],
             placeholders: vec!["h\u{202e}".into()],
         };
-        let out = plain(&p, None) + &explain(&p, Style::new(false), 80);
+        let out = plain(&p, Tier::WriteWide) + &explain(&p, Style::new(false), 80);
         assert!(!out.contains('\u{1b}') && !out.contains('\u{202e}'));
         assert!(out.contains("\\u{1b}") && out.contains("\\u{202e}"));
     }
@@ -1005,7 +1045,7 @@ mod tests {
             warnings: vec!["one\ntwo".into()],
             ..proposal()
         };
-        let out = plain(&p, None) + &explain(&p, Style::new(false), 80);
+        let out = plain(&p, Tier::WriteWide) + &explain(&p, Style::new(false), 80);
         assert!(out.contains("First line. Second line. Tabbed."));
         assert!(out.contains("one two"));
         assert!(!out.contains("\\u{a}"));
@@ -1096,7 +1136,7 @@ mod tests {
         // A terminal narrower than one hint overflows by design: pack never splits.
         for width in [24, 36, 50, 80] {
             let st = Style::new(false);
-            let out = render(&p, Some(Tier::Privileged), st, width, 24)
+            let out = render(&p, &Tier::Privileged.into(), st, width, 24)
                 + &explain(&p, st, width)
                 + &note(st, &p.explanation, width)
                 + "\n";
@@ -1182,7 +1222,10 @@ mod tests {
         };
         // One row per line, each ending in that line; the indent is kept,
         // the tab is shown, no line break is.
-        let out = plain(&cmd("for f in *; do\n    echo \"$f\"\n\tdone\n"), None);
+        let out = plain(
+            &cmd("for f in *; do\n    echo \"$f\"\n\tdone\n"),
+            Tier::WriteWide,
+        );
         let rows: Vec<&str> = out.lines().take(3).collect();
         assert!(rows[0].ends_with("for f in *; do"), "{out}");
         assert!(rows[1].ends_with("     echo \"$f\""), "{out}");
@@ -1192,17 +1235,23 @@ mod tests {
         // does a wrapped row's continuation.
         assert!(!rows[0].contains(BREAK) && rows[1].contains(BREAK) && rows[2].contains(BREAK));
         let long = format!("echo {}\nnext", "word ".repeat(30));
-        let out = plain(&cmd(&long), None);
-        let rows: Vec<&str> = out.lines().take_while(|l| !l.contains("risk")).collect();
+        let out = plain(&cmd(&long), Tier::WriteWide);
+        let rows: Vec<&str> = out
+            .lines()
+            .take_while(|l| !l.contains("write-wide"))
+            .collect();
         assert!(
             rows.len() > 2 && rows.iter().filter(|l| l.contains(BREAK)).count() == 1,
             "{out}"
         );
         assert!(rows.last().unwrap().ends_with("next"));
         // A trailing line break draws no empty row.
-        assert_eq!(plain(&cmd("echo a\n"), None), plain(&cmd("echo a"), None));
+        assert_eq!(
+            plain(&cmd("echo a\n"), Tier::WriteWide),
+            plain(&cmd("echo a"), Tier::WriteWide)
+        );
         // A line that reads like the badge is marked as a line of the command.
-        let out = plain(&cmd("rm -rf ~/work\n✓ read-only"), Some(Tier::Read));
+        let out = plain(&cmd("rm -rf ~/work\n✓ read-only"), Tier::Read);
         let alike: Vec<&str> = out.lines().filter(|l| l.ends_with("✓ read-only")).collect();
         assert_eq!(alike.len(), 2, "{out}");
         assert!(alike[0].contains(BREAK) && !alike[1].contains(BREAK));
@@ -1221,7 +1270,9 @@ mod tests {
 
     /// The command rows of a rendering: everything before the badge.
     fn command_rows(out: &str) -> Vec<&str> {
-        out.lines().take_while(|l| !l.contains("risk")).collect()
+        out.lines()
+            .take_while(|l| !l.contains("write-wide"))
+            .collect()
     }
 
     #[test]
@@ -1232,19 +1283,19 @@ mod tests {
         };
         // Two or more blank lines fold to one dim row that counts them, set
         // in like any later line; the lines around it are untouched.
-        let out = plain(&cmd("echo a\n\n\n\necho b"), None);
+        let out = plain(&cmd("echo a\n\n\n\necho b"), Tier::WriteWide);
         let rows = command_rows(&out);
         assert_eq!(rows.len(), 3, "{out}");
         assert!(rows[0].ends_with("echo a"));
         assert!(rows[1].contains(BREAK) && rows[1].ends_with("(3 blank lines)"));
         assert!(rows[2].contains(BREAK) && rows[2].ends_with("echo b"));
         // A single blank line is still its own marked, empty row.
-        let out = plain(&cmd("echo a\n\necho b"), None);
+        let out = plain(&cmd("echo a\n\necho b"), Tier::WriteWide);
         let rows = command_rows(&out);
         assert_eq!(rows.len(), 3, "{out}");
         assert!(rows[1].trim_end().ends_with(BREAK) && !out.contains("blank"));
         // Blank padding at the top is counted too, as the first row.
-        let out = plain(&cmd("\n\necho a"), None);
+        let out = plain(&cmd("\n\necho a"), Tier::WriteWide);
         let rows = command_rows(&out);
         assert!(rows[0].ends_with("(2 blank lines)") && !rows[0].contains(BREAK));
         assert!(rows[1].ends_with("echo a"));
@@ -1265,7 +1316,7 @@ mod tests {
     fn a_tall_command_keeps_its_first_and_last_lines_in_view() {
         let st = Style::new(false);
         let p = tall(30);
-        let out = render(&p, None, st, 80, 12);
+        let out = render(&p, &wide(), st, 80, 12);
         assert!(out.lines().count() <= 12, "{out}");
         let rows = command_rows(&out);
         assert!(rows[0].ends_with("rm -rf ~/work"), "{out}");
@@ -1280,10 +1331,7 @@ mod tests {
             folds[0].ends_with(&format!("… {} more lines …", 30 - shown)),
             "{out}"
         );
-        assert!(
-            out.contains("risk unknown (no parser yet) · 30 lines"),
-            "{out}"
-        );
+        assert!(out.contains("write-wide · 30 lines"), "{out}");
         // The rows kept on either side are whole lines, each still marked.
         assert!(rows[1..].iter().all(|l| l.contains(BREAK)), "{out}");
         // The badge, the warning and the keys are all still there.
@@ -1292,7 +1340,7 @@ mod tests {
         // The same at the width of a phone: the hints take more rows, the
         // command gets fewer, the counted badge wraps like any row, and the
         // whole thing still fits.
-        let out = render(&p, None, st, 40, 16);
+        let out = render(&p, &wide(), st, 40, 16);
         assert!(out.lines().count() <= 16, "{out}");
         assert!(out.lines().next().unwrap().ends_with("rm -rf ~/work"));
         assert!(out.contains("more lines") && out.contains("· 30"), "{out}");
@@ -1307,10 +1355,10 @@ mod tests {
             ),
             ..proposal()
         };
-        let out = render(&padded, None, st, 80, 200);
+        let out = render(&padded, &wide(), st, 80, 200);
         assert!(out.contains("(30 blank lines)") && !out.contains("more line"));
         assert_eq!(command_rows(&out).len(), 6);
-        let out = render(&padded, None, st, 80, 7);
+        let out = render(&padded, &wide(), st, 80, 7);
         assert!(out.lines().count() <= 7, "{out}");
         assert!(
             out.contains("… 33 more lines …") && out.contains("· 35 lines"),
@@ -1324,7 +1372,7 @@ mod tests {
             command: format!("echo {}end", "word ".repeat(200)),
             ..proposal()
         };
-        let out = render(&one, None, st, 80, 12);
+        let out = render(&one, &wide(), st, 80, 12);
         assert!(out.lines().count() <= 12, "{out}");
         let first = out.lines().next().unwrap();
         assert!(
@@ -1344,16 +1392,16 @@ mod tests {
         // 30 command rows, the badge, the warning, a blank row and the hints
         // make 34: that height shows every line.
         let p = tall(30);
-        let out = render(&p, None, st, 80, 34);
+        let out = render(&p, &wide(), st, 80, 34);
         assert_eq!(out.lines().count(), 34, "{out}");
         assert_eq!(command_rows(&out).len(), 30);
         assert!(
             !out.contains("more line") && !out.contains("30 lines"),
             "{out}"
         );
-        assert_eq!(out, render(&p, None, st, 80, 200));
+        assert_eq!(out, render(&p, &wide(), st, 80, 200));
         // One row short, and it folds.
-        let out = render(&p, None, st, 80, 33);
+        let out = render(&p, &wide(), st, 80, 33);
         assert!(
             out.lines().count() <= 33 && out.contains("more lines"),
             "{out}"
@@ -1362,11 +1410,11 @@ mod tests {
         // The menu folds to the terminal's own height.
         let mut t = Scripted::new(&[Key::Char('q')], &[]);
         t.height = 10;
-        assert_eq!(menu(&mut t, &p, None).unwrap(), Outcome::Quit);
+        assert_eq!(menu(&mut t, &p, &wide()).unwrap(), Outcome::Quit);
         assert!(t.out.contains("more lines") && t.out.lines().count() <= 10);
         let mut t = Scripted::new(&[Key::Char('q')], &[]);
         t.height = 40;
-        menu(&mut t, &p, None).unwrap();
+        menu(&mut t, &p, &wide()).unwrap();
         assert!(!t.out.contains("more lines"));
     }
 
@@ -1382,7 +1430,7 @@ mod tests {
         // the heights leave at least three rows for the command.
         for width in [32, 48, 80] {
             for height in [12, 16, 24, 40] {
-                let out = render(&p, Some(Tier::Privileged), st, width, height);
+                let out = render(&p, &Tier::Privileged.into(), st, width, height);
                 let rows = out.lines().count();
                 assert!(rows <= height, "{width}x{height}: {rows} rows\n{out}");
                 assert!(out.lines().next().unwrap().ends_with("rm -rf ~/work"));
@@ -1391,7 +1439,7 @@ mod tests {
         }
     }
 
-    /// `command_rows` for a badge other than the unknown one.
+    /// `command_rows` for another badge.
     fn command_rows_of(out: &str) -> Vec<&str> {
         out.lines()
             .take_while(|l| !l.contains("privileged"))

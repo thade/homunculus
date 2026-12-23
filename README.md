@@ -19,7 +19,7 @@ If a command fails, `hm --fix` retries it.
 
 ## Status
 
-Early. `hm "<request>"` asks a real model, shows the menu, and runs the command on `y`; refine, explain, copy and quit work, and so does the zsh hook. No risk tiers yet, so every command shows as unknown risk and needs `y`. No sessions yet, so `-c` and `--fix` do not work. See [docs/design.md](docs/design.md).
+Early. `hm "<request>"` asks a real model, shows the menu, and runs the command on `y`; refine, explain, copy and quit work, and so do the zsh hook and the risk tiers: Enter runs what only reads, a change needs `y`, and the dangerous ones a typed `yes`. No sessions yet, so `-c` and `--fix` do not work. See [docs/design.md](docs/design.md).
 
 ## Install
 

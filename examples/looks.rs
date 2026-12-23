@@ -8,7 +8,8 @@
 
 use std::env;
 
-use homunculus::model::{Proposal, Tier};
+use homunculus::model::Proposal;
+use homunculus::risk;
 use homunculus::ui::{Style, Terminal, Tty, explain, note, render};
 
 /// The terminal's width, as the real menu would ask for it.
@@ -21,9 +22,9 @@ fn height() -> usize {
     Tty::open().map_or(24, |t| t.height())
 }
 
-/// `render` at the terminal's width and height.
-fn render_(p: &Proposal, tier: Option<Tier>, st: Style) -> String {
-    render(p, tier, st, width(), height())
+/// `render` at the terminal's width and height, with the tier `hm` gives it.
+fn render_(p: &Proposal, st: Style) -> String {
+    render(p, &risk::of(p), st, width(), height())
 }
 
 const R: &str = "\x1b[0m";
@@ -65,31 +66,14 @@ fn states() {
     title("read-only", "Enter runs");
     print!(
         "{}",
-        render_(
-            &proposal("ls -la ~/Movies | sort -k5 -n", &[], &[]),
-            Some(Tier::Read),
-            st
-        )
-    );
-
-    title("writes locally", "Enter runs, yellow bar");
-    print!(
-        "{}",
-        render_(
-            &proposal("mkdir -p build/out", &[], &[]),
-            Some(Tier::WriteLocal),
-            st
-        )
+        render_(&proposal("ls -la ~/Movies | sort -k5 -n", &[], &[]), st)
     );
 
     title("write-wide", "needs y");
-    print!("{}", render_(&rm, Some(Tier::WriteWide), st));
+    print!("{}", render_(&rm, st));
 
     title("privileged", "needs y then a typed yes; red bar");
-    print!("{}", render_(&sudo, Some(Tier::Privileged), st));
-
-    title("unknown", "no parser yet: rounds up to y");
-    print!("{}", render_(&rm, None, st));
+    print!("{}", render_(&sudo, st));
 
     title(
         "placeholders",
@@ -97,11 +81,7 @@ fn states() {
     );
     print!(
         "{}",
-        render_(
-            &proposal("ssh <user>@<host>", &[], &["user", "host"]),
-            None,
-            st
-        )
+        render_(&proposal("ssh <user>@<host>", &[], &["user", "host"]), st)
     );
 
     title(
@@ -114,22 +94,22 @@ fn states() {
             .into(),
         ..rm.clone()
     };
-    print!("{}", render_(&wordy, None, st));
+    print!("{}", render_(&wordy, st));
     print!("{}", explain(&wordy, st, width()));
 
-    title("after Enter on an unknown tier", "the refusal is dim");
-    print!("{}", render_(&rm, None, st));
+    title("after Enter on a write-wide command", "the refusal is dim");
+    print!("{}", render_(&rm, st));
     after(&["this command needs y to run"]);
 
     title(
         "privileged, y then a wrong answer",
         "prompt, then the refusal",
     );
-    print!("{}", render_(&sudo, Some(Tier::Privileged), st));
+    print!("{}", render_(&sudo, st));
     after(&["type yes to run: no", "not run"]);
 
     title("after r", "the refine prompt");
-    print!("{}", render_(&rm, None, st));
+    print!("{}", render_(&rm, st));
     after(&["refine: "]);
 
     title(
@@ -141,16 +121,13 @@ fn states() {
         &["deletes files older than 30 days, which cannot be undone without a backup"],
         &[],
     );
-    print!("{}", render_(&long, Some(Tier::WriteLocal), st));
+    print!("{}", render_(&long, st));
 
     title(
         "narrow terminal",
         "the same at 48 columns: hints wrap between keys",
     );
-    print!(
-        "{}",
-        render(&long, Some(Tier::WriteLocal), st, 48, height())
-    );
+    print!("{}", render(&long, &risk::of(&long), st, 48, height()));
 
     title(
         "cut word",
@@ -161,13 +138,10 @@ fn states() {
         &["runs whatever the archive contains"],
         &[],
     );
-    print!("{}", render(&url, None, st, 48, height()));
+    print!("{}", render(&url, &risk::of(&url), st, 48, height()));
 
     title("very narrow", "32 columns: the hints go three to a row");
-    print!(
-        "{}",
-        render(&sudo, Some(Tier::Privileged), st, 32, height())
-    );
+    print!("{}", render(&sudo, &risk::of(&sudo), st, 32, height()));
 
     title(
         "multi-line command",
@@ -178,7 +152,7 @@ fn states() {
         &[],
         &[],
     );
-    print!("{}", render_(&script, Some(Tier::WriteLocal), st));
+    print!("{}", render_(&script, st));
 
     title(
         "tall command",
@@ -188,13 +162,10 @@ fn states() {
     lines.extend((2..30).map(|i| format!("echo step {i}")));
     lines.push("echo done".to_owned());
     let tall = proposal(&lines.join("\n"), &["destructive"], &[]);
-    print!("{}", render(&tall, Some(Tier::WriteWide), st, width(), 14));
+    print!("{}", render(&tall, &risk::of(&tall), st, width(), 14));
 
     title("no colour", "NO_COLOR or TERM=dumb: the same rows, plain");
-    print!(
-        "{}",
-        render_(&sudo, Some(Tier::Privileged), Style::new(false))
-    );
+    print!("{}", render_(&sudo, Style::new(false)));
     println!();
 }
 

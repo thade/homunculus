@@ -17,7 +17,7 @@ const LS_LIMIT: usize = 60;
 /// prompt, so keep it stable. Names differ by system, hence both `fd` and
 /// Debian's `fdfind`, and the GNU tools under their Homebrew names.
 #[rustfmt::skip]
-const PROBED: &[&str] = &[
+pub(crate) const PROBED: &[&str] = &[
     // media and documents
     "ffmpeg", "ffprobe", "magick", "yt-dlp", "exiftool", "pandoc", "pdftotext",
     // search and data

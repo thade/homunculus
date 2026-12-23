@@ -32,6 +32,13 @@ set tall {HM_FAKE_PROPOSAL="$TALL"}
 # A command that handles Ctrl-C itself and carries on.
 set env(TRAP) {{"command":"trap 'echo GOT_INT' INT; echo READY; sleep 5; exit 7","explanation":"","warnings":["a warning"]}}
 set trap {HM_FAKE_PROPOSAL="$TRAP"}
+# One of each tier. The write could not succeed if it did run.
+set env(READ) {{"command":"echo READ_$((3-2))","explanation":"","warnings":[]}}
+set read {HM_FAKE_PROPOSAL="$READ"}
+set env(WRITE) {{"command":"echo x > /nonexistent/x","explanation":"","warnings":[]}}
+set write {HM_FAKE_PROPOSAL="$WRITE"}
+set env(DANGER) {{"command":"sudo -n true","explanation":"","warnings":[]}}
+set danger {HM_FAKE_PROPOSAL="$DANGER"}
 # The temp config for the prompt case; removed however the script ends.
 set cfg [exec mktemp]
 exit -onexit {exec rm -f $cfg}
@@ -104,6 +111,40 @@ sleep 0.3
 send "\003"
 need "GOT_INT"
 need "EXIT=7"
+need "$ "
+
+# Each tier has its key. Enter runs what only reads, and y works as well.
+send "$read $hm say hi\r"
+need "read-only"
+send "\r"
+need "READ_1"
+need "$ "
+# Enter does not run a write, and the badge says what it writes.
+send "$write $hm say hi\r"
+need "writes `/nonexistent/x`"
+send "\r"
+need "needs y"
+send "q"
+need "$ "
+# The worst takes the word: y and a wrong answer do not run it.
+send "$danger $hm say hi\r"
+need "runs as root"
+send "y"
+need "type yes to run"
+send "y\r"
+need "not run"
+send "q"
+need "$ "
+# --ro refuses what may write, at the menu and for scripts, and lets reads by.
+send "$write $hm --ro say hi; echo RO=\$?\r"
+need "may do more than read"
+need "RO=1"
+need "$ "
+send "$write $hm --ro -n say hi 2>/dev/null; echo RO=\$?\r"
+need "RO=1"
+need "$ "
+send "$read $hm --ro -n say hi | cat; echo RO=\$?\r"
+need "RO=0"
 need "$ "
 
 # confirm = "prompt": no keys, but the proposal is still drawn, warnings and

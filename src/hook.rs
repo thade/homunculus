@@ -7,6 +7,8 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{FromRawFd, RawFd};
 
+use crate::risk;
+
 /// What `hm --init zsh` prints.
 pub const ZSH: &str = include_str!("hook.zsh");
 
@@ -97,118 +99,18 @@ const SHELL_STATE: &[&str] = &[
 /// user's prompt would close their terminal.
 const SCRIPT_ONLY: &[&str] = &["exit", "return", "logout", "set", "shopt", "trap", "exec"];
 
-/// Whether a command is meant for the user's own shell. A reading of its
-/// words, not a parse (that comes with the risk tiers), and nothing depends on
-/// it for safety: a wrong yes runs the command as if typed, a wrong no runs it
-/// in a shell that then exits.
+/// Whether a command is meant for the user's own shell. Nothing depends on it
+/// for safety: a wrong yes runs the command as if typed, a wrong no runs it in
+/// a shell that then exits.
 pub fn changes_shell(cmd: &str) -> bool {
-    // A here-document's lines would be read as commands.
-    if cmd.replace("<<<", "").contains("<<") {
+    let Some(outer) = risk::outer(cmd) else {
         return false;
-    }
-    let Commands { names, assigns } = commands(cmd);
-    let has = |list: &[&str]| names.iter().any(|n| list.contains(&n.as_str()));
-    if names.is_empty() {
-        return assigns;
+    };
+    let has = |list: &[&str]| outer.names.iter().any(|n| list.contains(&n.as_str()));
+    if outer.names.is_empty() {
+        return outer.assigns;
     }
     has(SHELL_STATE) && !has(SCRIPT_ONLY)
-}
-
-/// The command names outside any subshell or substitution, whose effects do
-/// not reach the shell around them, and whether a variable is assigned.
-#[derive(Default)]
-struct Commands {
-    names: Vec<String>,
-    assigns: bool,
-}
-
-/// Words a command name may follow.
-const PREFIXES: &[&str] = &[
-    "if", "then", "elif", "else", "while", "until", "do", "{", "!", "time", "command", "builtin",
-];
-
-fn commands(cmd: &str) -> Commands {
-    let mut found = Commands::default();
-    let mut word = String::new();
-    let mut depth = 0usize;
-    let mut backtick = false;
-    // Whether the next word is a command name.
-    let mut start = true;
-    let mut chars = cmd.chars().peekable();
-    let mut previous = ' ';
-
-    let mut end_word = |word: &mut String, start: &mut bool, depth: usize| {
-        let word = std::mem::take(word);
-        if word.is_empty() || !*start || PREFIXES.contains(&word.as_str()) {
-            return;
-        }
-        if is_assignment(&word) {
-            found.assigns |= depth == 0;
-            return;
-        }
-        *start = false;
-        if depth == 0 {
-            found.names.push(word);
-        }
-    };
-
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => word.extend(chars.next().filter(|&n| n != '\n')),
-            '\'' => word.extend(chars.by_ref().take_while(|&q| q != '\'')),
-            '"' => {
-                while let Some(q) = chars.next() {
-                    match q {
-                        '"' => break,
-                        '\\' => word.extend(chars.next()),
-                        _ => word.push(q),
-                    }
-                }
-            }
-            '#' if word.is_empty() => while chars.next_if(|&n| n != '\n').is_some() {},
-            // Part of a redirection: 2>&1, &>file.
-            '&' if previous == '>' || chars.peek() == Some(&'>') => word.push(c),
-            '\n' | ';' | '&' | '|' => {
-                end_word(&mut word, &mut start, depth);
-                start = true;
-            }
-            '(' => {
-                // `x=$(…)`: the word so far is still an assignment.
-                end_word(&mut word, &mut start, depth);
-                depth += 1;
-                start = true;
-            }
-            ')' => {
-                end_word(&mut word, &mut start, depth);
-                depth = depth.saturating_sub(1);
-                start = false;
-            }
-            '`' => {
-                end_word(&mut word, &mut start, depth);
-                depth = if backtick {
-                    depth.saturating_sub(1)
-                } else {
-                    depth + 1
-                };
-                backtick = !backtick;
-                start = backtick;
-            }
-            c if c.is_whitespace() => end_word(&mut word, &mut start, depth),
-            c => word.push(c),
-        }
-        previous = c;
-    }
-    end_word(&mut word, &mut start, depth);
-    found
-}
-
-/// `NAME=…` or `NAME+=…`.
-fn is_assignment(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        let name = name.strip_suffix('+').unwrap_or(name);
-        name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
 }
 
 #[cfg(test)]
@@ -235,6 +137,8 @@ mod tests {
             "if [ -d x ]; then cd x; fi",
             "nvm use 20",
             "make 2>&1 | tee log; cd out",
+            "command cd /tmp",
+            "cd /tmp # and look around",
         ] {
             assert!(changes_shell(cmd), "{cmd}");
         }
@@ -257,6 +161,8 @@ mod tests {
             "pids=$(lsof -ti tcp:3000); if [ -n \"$pids\" ]; then kill $pids; fi",
             "find . -name '*.log' -exec rm {} +",
             "cat > env.sh <<'EOF'\nexport A=1\nEOF",
+            "declare() { cd /tmp; }",
+            "cd \"unclosed",
             "",
         ] {
             assert!(!changes_shell(cmd), "{cmd}");
