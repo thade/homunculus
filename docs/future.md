@@ -35,7 +35,7 @@ Postponed on purpose. Nothing here changes the data model or the hook; each is a
 - Restrict lookups to `command -v` and `<tool> --version`; no path arguments. `ufw status` needs root.
 - `git status` lazy or cached; it is seconds on a monorepo or NFS.
 - Config switches: `history = false`, `context.ls = false`.
-- BSD-vs-GNU cheat block in host.md on macOS (`sed -i ''`, no `-printf`, no `date -d`, no `grep -P`); flavour-tag the eval corpus.
+- BSD-vs-GNU cheat block in host.md on macOS (`sed -i ''`, no `-printf`, no `date -d`, no `grep -P`); the eval corpus (`evals/`) already checks for the GNU flags that fail there.
 
 ## Open from design.md
 

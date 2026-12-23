@@ -101,7 +101,7 @@ Proposals only use programs present on the machine. Nothing is stored: availabil
 
 ## Risk tiers
 
-Parsed with tree-sitter-bash, not judged by the model (`src/risk/`). Model may add warnings but never lowers a tier. Unknown commands round up. `assess` returns the tier with the reasons for it. Under `--ro` a command that is not read-tier goes back to the model once with those reasons, and then `hm` refuses it, with `-n` too.
+Parsed with tree-sitter-bash, not judged by the model (`src/risk/`). Model may add warnings but never lowers a tier. It is told to warn only of harm that the request does not make plain, since warnings on every command are soon not read; what a command covers or assumes goes in the explanation, behind `?`. Unknown commands round up. `assess` returns the tier with the reasons for it. Under `--ro` a command that is not read-tier goes back to the model once with those reasons, and then `hm` refuses it, with `-n` too.
 
 The parser alone sees command names; destructiveness often hides in flags, arguments and indirection. Rules:
 
@@ -172,7 +172,7 @@ Three wires (`src/provider/`):
 
 ## Milestones
 
-0. Eval corpus: requests with expected command shape and expected risk tier, runnable against any provider. Doubles as the parser's test suite and is the only way to tell whether a prompt or model change made things worse.
+0. Eval corpus: requests with expected command shape and expected risk tier, runnable against any provider. Doubles as the parser's test suite and is the only way to tell whether a prompt or model change made things worse. *Done: 40 requests in [evals/](../evals/README.md), checked by pattern and tier and never run.*
 1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start. *Done.*
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet. *Done, without alias expansion or resolving names on `$PATH`.*
 3. zsh hook: bash for ordinary commands, the prompt for ones that change the shell, prompt handoff, history. *Done; the cursor does not go to a placeholder yet.*

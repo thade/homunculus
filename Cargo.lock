@@ -474,6 +474,7 @@ dependencies = [
  "clap",
  "crossterm",
  "libc",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

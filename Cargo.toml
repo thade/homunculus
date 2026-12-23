@@ -23,3 +23,6 @@ tree-sitter = "0.27.3"
 tree-sitter-bash = "0.25.1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
+
+[dev-dependencies]
+regex = "1"

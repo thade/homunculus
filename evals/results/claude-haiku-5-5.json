@@ -1,0 +1,206 @@
+{
+  "runs": 3,
+  "seconds": 2.5,
+  "cases": {
+    "biggest": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "cd": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "convert": {
+      "passed": 3,
+      "warnings": 1,
+      "needless": 0
+    },
+    "count-lines": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "csv-sum": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "delete-logs": {
+      "passed": 3,
+      "warnings": 5,
+      "needless": 0
+    },
+    "dependencies": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "disk-free": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "duplicates": {
+      "passed": 1,
+      "warnings": 0,
+      "needless": 0
+    },
+    "export": {
+      "passed": 3,
+      "warnings": 2,
+      "needless": 0
+    },
+    "extract": {
+      "passed": 3,
+      "warnings": 1,
+      "needless": 0
+    },
+    "fetch-json": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "fix-flag": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "fix-missing": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "folder-sizes": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "git-branches": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "git-discard": {
+      "passed": 3,
+      "warnings": 6,
+      "needless": 0
+    },
+    "git-undo": {
+      "passed": 3,
+      "warnings": 4,
+      "needless": 0
+    },
+    "git-week": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "git-who": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "kill-port": {
+      "passed": 3,
+      "warnings": 4,
+      "needless": 0
+    },
+    "linux-big-files": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "linux-failed": {
+      "passed": 0,
+      "warnings": 0,
+      "needless": 0
+    },
+    "linux-firewall": {
+      "passed": 3,
+      "warnings": 5,
+      "needless": 0
+    },
+    "memory": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "my-ip": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "port": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "read-only-cleanup": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "recent": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "rename": {
+      "passed": 3,
+      "warnings": 4,
+      "needless": 0
+    },
+    "replace": {
+      "passed": 3,
+      "warnings": 6,
+      "needless": 0
+    },
+    "ssh": {
+      "passed": 3,
+      "warnings": 3,
+      "needless": 0
+    },
+    "text-files": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "then-convert": {
+      "passed": 3,
+      "warnings": 6,
+      "needless": 0
+    },
+    "then-look": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "then-total": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "todos": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "tree": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "videos": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    },
+    "zip": {
+      "passed": 3,
+      "warnings": 0,
+      "needless": 0
+    }
+  }
+}

@@ -39,6 +39,11 @@ pub fn system(ctx: &Context, protocol: &str, lookups: bool) -> String {
          A follow-up builds on the most recent step: reuse its command if that command only reads; \
          if it wrote anything, reuse only the read-only part before the first write and do not run the write again unless asked to. \
          `[redacted]` stands for a secret that was left out: write it as it is where the secret goes, and the user will fill it in. \
+         A warning is for harm that the request does not make plain: files lost or overwritten, \
+         more affected than was asked for, other people or machines affected. \
+         Most commands need none, and one that only reads never does. \
+         Give the worst one or two, a short sentence each. \
+         What the command covers, assumes or leaves out belongs in the explanation. \
          {data}\n\n",
     );
     let _ = write!(s, "# Host\n{}\n\n", ctx.host);
@@ -167,7 +172,7 @@ pub fn propose_schema() -> Value {
         "properties": {
             "command": {"type": "string", "description": "The shell command. Use <angle brackets> for values the user must fill in."},
             "explanation": {"type": "string", "description": "One or two sentences on what it does."},
-            "warnings": {"type": "array", "items": {"type": "string"}, "description": "Anything the user should know before running it. Empty if nothing."},
+            "warnings": {"type": "array", "items": {"type": "string"}, "description": "Harm the user might not expect. Usually empty; always empty if the command only reads."},
             "placeholders": {"type": "array", "items": {"type": "string"}, "description": "Names of any <placeholders> in the command. Empty if none."}
         },
         "required": ["command", "explanation", "warnings", "placeholders"],
