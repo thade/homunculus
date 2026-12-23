@@ -15,7 +15,7 @@ use homunculus::{config, context, provider, run};
 
 #[derive(Parser)]
 #[command(name = "hm", version, about = "LLM-powered shell command assistant.")]
-#[command(group(ArgGroup::new("mode").args(["follow_up", "fix", "init", "refresh"])))]
+#[command(group(ArgGroup::new("mode").args(["follow_up", "fix", "init", "refresh", "config"])))]
 struct Cli {
     // Everything from the first word on is the request, so `grep -n` stays in it
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -36,6 +36,10 @@ struct Cli {
     /// Regenerate host.md
     #[arg(long, conflicts_with = "request")]
     refresh: bool,
+
+    /// Print the settings in use, without the API key
+    #[arg(long, conflicts_with = "request")]
+    config: bool,
 
     /// Print the command only, no menu (for scripts and non-tty use)
     #[arg(short = 'n', long)]
@@ -190,6 +194,10 @@ fn main_inner() -> anyhow::Result<ExitCode> {
     }
     if cli.refresh {
         anyhow::bail!("--refresh is not implemented yet");
+    }
+    if cli.config {
+        print!("{}", config::show(&config::load()?)?);
+        return Ok(ExitCode::SUCCESS);
     }
     if cli.request.is_empty() {
         Cli::command().print_help()?;
@@ -347,5 +355,7 @@ mod tests {
         assert!(parse(&["-c"]).is_err());
         assert!(parse(&["--fix", "x"]).is_err());
         assert!(parse(&["--refresh"]).unwrap().refresh);
+        assert!(parse(&["--config"]).unwrap().config);
+        assert!(parse(&["--config", "x"]).is_err());
     }
 }

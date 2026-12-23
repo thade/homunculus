@@ -21,7 +21,7 @@ pub(crate) struct Anthropic {
 
 impl Anthropic {
     pub fn from_env(cfg: &Config) -> Result<Self, Error> {
-        let key = key_from_env(cfg.api_key_env.as_deref().unwrap_or("ANTHROPIC_API_KEY"))?;
+        let key = key_from_env(cfg)?;
         Ok(Self::new(cfg, key))
     }
 

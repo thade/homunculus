@@ -22,8 +22,7 @@ impl Endpoint {
     /// The key is optional: local servers ignore it, and a remote one without
     /// it answers 401, which says more than we could guess here.
     pub fn from_env(cfg: &Config) -> Self {
-        let var = cfg.api_key_env.as_deref().unwrap_or("OPENAI_API_KEY");
-        Self::new(cfg, std::env::var(var).ok())
+        Self::new(cfg, std::env::var(cfg.key_var()).ok())
     }
 
     pub fn new(cfg: &Config, key: Option<String>) -> Self {

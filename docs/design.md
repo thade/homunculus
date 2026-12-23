@@ -25,11 +25,12 @@ hm -n "<request>"     print command only (non-tty / scripting)
 hm --ro "<request>"   cap at read-only tier
 hm --init <shell>     print shell hook (zsh, bash)
 hm --refresh          regenerate host.md
+hm --config           print the settings in use, without the API key
 hm --exit <code> --step <id>   called by the hook after a command; records the exit code
 hm --time-to-input …  also print seconds from launch to the menu (or to the command with -n)
 ```
 
-Everything other than the request is a flag, never a subcommand, so a request that starts with "fix" or "init" (`hm fix the wifi`) is still a request. `-c`, `--fix`, `--init`, `--refresh` and `--exit` are mutually exclusive.
+Everything other than the request is a flag, never a subcommand, so a request that starts with "fix" or "init" (`hm fix the wifi`) is still a request. `-c`, `--fix`, `--init`, `--refresh`, `--config` and `--exit` are mutually exclusive.
 
 Flags go before the request. Everything from the first request word on is request text, so `hm show matches with grep -n` keeps the `-n`, and `hm find x --ro` sends `--ro` as text rather than applying it. A first word starting with `-` that is not a known flag is an error.
 

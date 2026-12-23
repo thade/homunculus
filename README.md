@@ -40,7 +40,7 @@ Set `ANTHROPIC_API_KEY`, or see [Providers](#providers). Every request sends the
 
 ## Providers
 
-Anthropic, or anything with an OpenAI-compatible API, including Ollama for local models. Example configs for each are in [examples/](examples/); point `HM_CONFIG` at one to try it.
+Anthropic, or anything with an OpenAI-compatible API, including Ollama for local models. Example configs for each are in [examples/](examples/); point `HM_CONFIG` at one to try it. `hm --config` prints the settings in use, but never the API key.
 
 ## Planned CLI
 
@@ -51,4 +51,5 @@ hm --fix              retry the last failed command
 hm -n "<request>"     print the command only
 hm --ro "<request>"   read-only commands only
 hm --init <shell>     print the shell hook (zsh, bash)
+hm --config           print the settings in use, without the API key
 ```

@@ -201,6 +201,25 @@ pub struct Config {
     pub extra: serde_json::Map<String, Value>,
 }
 
+impl Config {
+    /// The environment variable the API key is read from.
+    pub fn key_var(&self) -> &str {
+        let default = match self.kind {
+            Kind::Anthropic => "ANTHROPIC_API_KEY",
+            Kind::OpenAi => "OPENAI_API_KEY",
+        };
+        self.api_key_env.as_deref().unwrap_or(default)
+    }
+
+    /// `key_var` for the screen. `None` if it does not look like the name of
+    /// a variable: it may be the key itself, put there by mistake.
+    pub fn key_var_shown(&self) -> Option<&str> {
+        let var = self.key_var();
+        let plain = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+        (var.chars().all(plain) || std::env::var_os(var).is_some()).then_some(var)
+    }
+}
+
 /// Apply `extra` on top of a request body.
 pub(crate) fn merge_extra(body: &mut Value, extra: &serde_json::Map<String, Value>) {
     if let Some(obj) = body.as_object_mut() {
@@ -210,7 +229,7 @@ pub(crate) fn merge_extra(body: &mut Value, extra: &serde_json::Map<String, Valu
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Anthropic,
@@ -252,8 +271,15 @@ pub fn from_config(cfg: &Config) -> Result<Box<dyn Provider>, Error> {
     Ok(Box::new(Conversation::new(cfg, wire, Box::new(http))))
 }
 
-fn key_from_env(var: &str) -> Result<String, Error> {
-    std::env::var(var).map_err(|_| Error::MissingKey(var.to_owned()))
+fn key_from_env(cfg: &Config) -> Result<String, Error> {
+    std::env::var(cfg.key_var()).map_err(|_| {
+        let shown = cfg.key_var_shown();
+        Error::MissingKey(
+            shown
+                .unwrap_or("the variable that api_key_env names")
+                .into(),
+        )
+    })
 }
 
 #[cfg(test)]
