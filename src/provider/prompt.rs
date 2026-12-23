@@ -44,7 +44,12 @@ pub fn system(ctx: &Context, protocol: &str, lookups: bool) -> String {
         let _ = write!(s, "# User's rules\n{}\n\n", ctx.practices);
     }
     if !ctx.tools.is_empty() {
-        let _ = write!(s, "# Installed tools\n{}\n\n", ctx.tools.join(" "));
+        let _ = write!(
+            s,
+            "# Installed tools\nFound on $PATH, besides the system's standard utilities. \
+             A common tool missing from this list is not installed.\n{}\n\n",
+            ctx.tools.join(" ")
+        );
     }
     let _ = write!(
         s,

@@ -86,7 +86,7 @@ Without the hook: binary runs commands as a subprocess (`bash -c`, or `sh -c` wh
 
 Proposals only use programs present on the machine. Nothing is stored: availability is checked against `$PATH` on the fly.
 
-- On every run the binary probes a fixed list of ~30 common tools (ffmpeg, jq, rg, fd, docker, python3, node, gh, …) with a `$PATH` lookup and puts the hits in the context bundle. A few milliseconds, never stale, no round trip. The model may assume POSIX/coreutils basics on top of that.
+- On every run the binary probes a fixed list of ~40 common tools (ffmpeg, jq, rg, fd, docker, python3, node, gh, …; `PROBED` in `src/context.rs`) with a `$PATH` lookup and puts the hits in the context bundle. The prompt says that a common tool missing from the list is not installed. A few milliseconds, never stale, no round trip. The model may assume POSIX/coreutils basics on top of that.
 - For the long tail the model may check candidates with one `command -v ffmpeg HandBrakeCLI …` lookup before choosing. This is the exception, not the normal path.
 - Every command name in the parsed proposal is resolved on `$PATH`, shell builtins, and the user's aliases and functions before the menu is shown. A miss goes back to the model once to regenerate.
 - The hook passes alias definitions and function names on each call (zsh `${(kv)aliases}` / `${(k)functions}`, bash `alias -p` / `compgen -A function`). They stay in the binary for resolution and expansion; the model never sees them unless practices.md names one. The model prefers real programs. Without the hook, only `$PATH` and builtins count.
@@ -163,7 +163,7 @@ Three wires (`src/provider/`):
 1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start. *Done, with the tier stubbed as unknown.*
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet.
 3. zsh hook: run in parent shell under `emulate -L sh`, prompt handoff, history.
-4. host.md generation + practices.md + context bundle + tool probe + redaction.
+4. host.md generation + practices.md + context bundle + tool probe (*done*) + redaction.
 5. Sessions + `hm -c` + post-run fix menu.
 6. Safe lookups.
 7. write-local tier via path resolution, bash hook.
