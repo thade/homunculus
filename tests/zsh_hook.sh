@@ -27,6 +27,7 @@ proc proposal {name command} {
 proposal RUN {echo sum=$((40+2)) bash=${BASH_VERSION:+yes}; exit 7}
 proposal CD {cd /usr && export HM_T="hi!there"}
 proposal SRC {. $HM_SRC}
+proposal NOTE {cd /var # look; export HM_NOTE=ran}
 proposal TAB {echo "wow!tab"=$((50+5))}
 proposal MULTI "for i in 1 2; do\n  echo line=\$((i+60))\ndone"
 proposal TRAP {echo up=$((70+7)); sleep 5}
@@ -71,7 +72,15 @@ send "echo at=\${PWD}: t=\$HM_T: \$options\[banghist\]\r"
 need "at=/usr: t=hi!there: on"
 need "ready> "
 
-# So does a `typeset` in a sourced file.
+# What was shown as a comment is one, and the option is as it was after.
+hm NOTE \r
+need "ready> "
+need "ready> "
+send "echo at=\${PWD}: note=\$HM_NOTE: \$options\[interactivecomments\]\r"
+need "at=/var: note=: off"
+need "ready> "
+
+# A `typeset` in a sourced file reaches the session too.
 hm SRC y
 need "ready> "
 need "ready> "
