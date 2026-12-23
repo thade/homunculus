@@ -41,6 +41,12 @@ pub trait Terminal {
     fn width(&self) -> usize {
         80
     }
+    /// Rows down, asked at each draw like the width. A command taller than
+    /// the rows left beside the badge and the hints is folded by the menu,
+    /// so its first line stays on screen.
+    fn height(&self) -> usize {
+        24
+    }
 }
 
 /// ANSI styling, or plain text when colour is off. Every escape the menu
@@ -398,82 +404,240 @@ fn row(
     room: usize,
     paint: &dyn Fn(&str) -> String,
 ) {
-    row_from(out, st, bar, (bar, room), text, room, paint);
+    for line in row_from(st, bar, (bar, room), text, room, paint) {
+        out.push_str(&line);
+        out.push('\n');
+    }
 }
 
-/// `row`, with the first line after `head` and `first` columns wide.
+/// `row`, with the first line after `head` and `first` columns wide, as the
+/// lines it takes.
 fn row_from(
-    out: &mut String,
     st: Style,
     bar: &str,
     (head, first): (&str, usize),
     text: &str,
     room: usize,
     paint: &dyn Fn(&str) -> String,
-) {
+) -> Vec<String> {
     let tail = format!("{bar}{}", " ".repeat(HANG));
-    for line in lines(
+    lines(
         st,
         text,
         (first, room.saturating_sub(HANG)),
         (head, &tail),
         paint,
-    ) {
-        out.push_str(&line);
-        out.push('\n');
-    }
+    )
 }
 
 fn bar(tier: Option<Tier>, st: Style) -> String {
     format!(" {} ", st.tier(tier, "▌"))
 }
 
+/// What a command's lines are drawn as: a line each, except that a run of
+/// blank lines is one item that says how many, so blank padding cannot push
+/// the first line off the screen at the price of a byte a row. A single
+/// blank line is still a line.
+#[derive(Debug, PartialEq, Eq)]
+enum Item<'a> {
+    Line(&'a str),
+    Blanks(usize),
+}
+
+impl Item<'_> {
+    /// Lines of the command this stands for.
+    fn lines(&self) -> usize {
+        match self {
+            Item::Line(_) => 1,
+            Item::Blanks(n) => *n,
+        }
+    }
+}
+
+/// The command's lines as items. A line break at the very end is nothing to
+/// draw.
+fn items(command: &str) -> Vec<Item<'_>> {
+    let mut items: Vec<Item> = Vec::new();
+    for line in command.trim_end_matches('\n').split('\n') {
+        match (line.is_empty(), items.last_mut()) {
+            (true, Some(Item::Blanks(n))) => *n += 1,
+            (true, Some(Item::Line(""))) => {
+                items.pop();
+                items.push(Item::Blanks(2));
+            }
+            _ => items.push(Item::Line(line)),
+        }
+    }
+    items
+}
+
+/// Where to fold a command too tall for the rows it has: the rows kept at
+/// the top, the rows kept at the bottom, and the lines of the command that
+/// the fold hides. `groups` is the rows of each item with the lines the item
+/// stands for; `avail` the rows the command may take, counting the one the
+/// fold's own row needs. `None` when it fits, or when folding would show
+/// no fewer rows.
+fn fold(groups: &[(usize, Vec<String>)], avail: usize) -> Option<(usize, usize, usize)> {
+    let total: usize = groups.iter().map(|(_, rows)| rows.len()).sum();
+    if total <= avail {
+        return None;
+    }
+    // At least a row each side of the fold, whatever the height says.
+    let budget = avail.saturating_sub(1).max(2);
+    if total <= budget + 1 {
+        return None;
+    }
+    // Row counts at which an item begins, so the fold falls between lines
+    // where it can: the first line is the one that matters most, so the top
+    // gets the larger half.
+    let mut bounds = vec![0];
+    for (_, rows) in groups {
+        bounds.push(bounds.last().unwrap() + rows.len());
+    }
+    let at_most = |b: usize| bounds.iter().copied().filter(|&x| x <= b).max().unwrap();
+    let from_end = |b: usize| {
+        bounds
+            .iter()
+            .map(|&x| total - x)
+            .filter(|&x| x <= b)
+            .max()
+            .unwrap()
+    };
+    let head_budget = budget - budget / 2;
+    let mut head = at_most(head_budget);
+    let mut tail = from_end(budget - head);
+    head = at_most(budget - tail);
+    // A line too tall to keep whole is cut mid-way rather than lost: its
+    // first rows are still the first thing on screen.
+    if head == 0 {
+        head = head_budget;
+        tail = from_end(budget - head);
+    }
+    if tail == 0 {
+        tail = budget - head;
+    }
+    let hidden_rows = head..total - tail;
+    let hidden_lines = groups
+        .iter()
+        .zip(bounds.windows(2))
+        .filter(|(_, b)| b[0] < hidden_rows.end && b[1] > hidden_rows.start)
+        .map(|((lines, _), _)| lines)
+        .sum();
+    Some((head, tail, hidden_lines))
+}
+
 /// The proposal itself: the command, the badge, a row per warning, and the
 /// placeholders if any, each under the bar. Every path that shows a proposal
 /// on a terminal draws this, with or without the menu's keys after it.
-pub fn body(p: &Proposal, tier: Option<Tier>, st: Style, width: usize) -> String {
+/// `height` is the terminal's: one row is kept for whatever follows the
+/// body, and a command that would still not fit is folded.
+pub fn body(p: &Proposal, tier: Option<Tier>, st: Style, width: usize, height: usize) -> String {
+    body_within(p, tier, st, width, height.saturating_sub(1))
+}
+
+/// `body` in at most `rows` rows where it can be: a command taller than the
+/// rows left after the badge, the warnings and the placeholders keeps its
+/// first and last lines, with one dim row between them that counts the
+/// lines it hides, and the badge then says how many lines the command has.
+/// So the first line, which is what a crafted command would push off the
+/// screen, and the last, which is what the user has just read, are both in
+/// view when the key is pressed.
+fn body_within(p: &Proposal, tier: Option<Tier>, st: Style, width: usize, rows: usize) -> String {
     let bar = bar(tier, st);
     let room = width.saturating_sub(GUTTER).max(1);
-    let mut s = String::new();
     // A command with line breaks is drawn as it would be typed, a row per
     // line with its indent kept, and every line after the first starts with
-    // the break mark where a wrapped row is set in. A line break at the very
-    // end is nothing to draw.
+    // the break mark where a wrapped row is set in; a run of blank lines is
+    // one marked row that counts them.
     let after_break = format!("{bar}{} ", st.dim(BREAK));
-    let lines = p.command.trim_end_matches('\n').split('\n');
-    for (i, line) in lines.enumerate() {
-        let head = if i == 0 {
-            (bar.as_str(), room)
-        } else {
-            (after_break.as_str(), room.saturating_sub(HANG))
-        };
-        row_from(&mut s, st, &bar, head, &display(line), room, &|t| {
-            st.bold(t)
-        });
-    }
-    row(&mut s, st, &bar, badge(tier), room, &|t| st.tier(tier, t));
-    // The model's warnings are safety notes: always on screen, not behind `?`.
-    // They tend to be sentences, so each gets its own row under the badge.
-    for w in &p.warnings {
-        let text = format!("⚠ {}", prose(w));
-        row(&mut s, st, &bar, &text, room, &|t| st.yellow(t));
-    }
-    if !p.placeholders.is_empty() {
-        let fill = format!("fill in: {}", prose(&p.placeholders.join(", ")));
-        row(&mut s, st, &bar, &fill, room, &|t| st.dim(t));
+    let items = items(&p.command);
+    let groups: Vec<(usize, Vec<String>)> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let head = if i == 0 {
+                (bar.as_str(), room)
+            } else {
+                (after_break.as_str(), room.saturating_sub(HANG))
+            };
+            let rows = match item {
+                Item::Line(line) => row_from(st, &bar, head, &display(line), room, &|t| st.bold(t)),
+                Item::Blanks(n) => {
+                    let text = format!("({n} blank lines)");
+                    row_from(st, &bar, head, &text, room, &|t| st.dim(t))
+                }
+            };
+            (item.lines(), rows)
+        })
+        .collect();
+    let total_lines: usize = items.iter().map(Item::lines).sum();
+
+    // The badge, the warnings and the placeholders: always whole, so the
+    // command gets the rows they leave. The badge counts the lines when the
+    // command is folded, and that can make it wrap, so the fold is decided
+    // against the rows the counted badge takes.
+    let rest = |badge: &str| {
+        let mut s = String::new();
+        row(&mut s, st, &bar, badge, room, &|t| st.tier(tier, t));
+        // The model's warnings are safety notes: always on screen, not
+        // behind `?`. They tend to be sentences, so each gets its own row
+        // under the badge.
+        for w in &p.warnings {
+            let text = format!("⚠ {}", prose(w));
+            row(&mut s, st, &bar, &text, room, &|t| st.yellow(t));
+        }
+        if !p.placeholders.is_empty() {
+            let fill = format!("fill in: {}", prose(&p.placeholders.join(", ")));
+            row(&mut s, st, &bar, &fill, room, &|t| st.dim(t));
+        }
+        s
+    };
+    let plain = rest(badge(tier));
+    let s_ = if total_lines == 1 { "" } else { "s" };
+    let counted = rest(&format!("{} · {total_lines} line{s_}", badge(tier)));
+    let avail = |rest: &str| rows.saturating_sub(rest.lines().count());
+
+    let mut s = String::new();
+    let all: Vec<&String> = groups.iter().flat_map(|(_, rows)| rows).collect();
+    match fold(&groups, avail(&plain)).and_then(|_| fold(&groups, avail(&counted))) {
+        None => {
+            for line in all {
+                s.push_str(line);
+                s.push('\n');
+            }
+            s.push_str(&plain);
+        }
+        Some((head, tail, hidden)) => {
+            for line in &all[..head] {
+                s.push_str(line);
+                s.push('\n');
+            }
+            let s_ = if hidden == 1 { "" } else { "s" };
+            let text = format!("… {hidden} more line{s_} …");
+            for line in row_from(
+                st,
+                &bar,
+                (&after_break, room.saturating_sub(HANG)),
+                &text,
+                room,
+                &|t| st.dim(t),
+            ) {
+                s.push_str(&line);
+                s.push('\n');
+            }
+            for line in &all[all.len() - tail..] {
+                s.push_str(line);
+                s.push('\n');
+            }
+            s.push_str(&counted);
+        }
     }
     s
 }
 
-/// The menu: the body, a blank row, and the key hints, which wrap between
-/// keys and never inside one.
-pub fn render(p: &Proposal, tier: Option<Tier>, st: Style, width: usize) -> String {
-    let bar = bar(tier, st);
-    let room = width.saturating_sub(GUTTER).max(1);
-    let mut s = body(p, tier, st, width);
-    s.push_str(&bar);
-    s.push('\n');
-
+/// The key hints, which wrap between keys and never inside one, a line each
+/// without the bar.
+fn hints(p: &Proposal, tier: Option<Tier>, st: Style, room: usize) -> Vec<String> {
     let run = if !p.placeholders.is_empty() {
         ("⏎", "fill in at prompt")
     } else {
@@ -492,13 +656,30 @@ pub fn render(p: &Proposal, tier: Option<Tier>, st: Style, width: usize) -> Stri
         ("q", "quit"),
     ];
     let widths: Vec<usize> = hints.iter().map(|(k, l)| cols(k) + 1 + cols(l)).collect();
-    for line in pack(&widths, 2, room) {
-        let hint: Vec<String> = line
-            .iter()
-            .map(|&i| st.key(hints[i].0, hints[i].1))
-            .collect();
+    pack(&widths, 2, room)
+        .iter()
+        .map(|line| {
+            line.iter()
+                .map(|&i| st.key(hints[i].0, hints[i].1))
+                .collect::<Vec<_>>()
+                .join("  ")
+        })
+        .collect()
+}
+
+/// The menu: the body, a blank row, and the key hints. The whole thing is
+/// drawn in at most `height` rows where the body can be folded to make it
+/// so, so the first line of the command is on screen beside the keys.
+pub fn render(p: &Proposal, tier: Option<Tier>, st: Style, width: usize, height: usize) -> String {
+    let bar = bar(tier, st);
+    let room = width.saturating_sub(GUTTER).max(1);
+    let hints = hints(p, tier, st, room);
+    let mut s = body_within(p, tier, st, width, height.saturating_sub(1 + hints.len()));
+    s.push_str(&bar);
+    s.push('\n');
+    for hint in hints {
         s.push_str(&bar);
-        s.push_str(&hint.join("  "));
+        s.push_str(&hint);
         s.push('\n');
     }
     s
@@ -554,7 +735,7 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, tier: Option<Tier>) -> io::Resul
     let st = Style::new(t.colour());
     // The model call takes seconds; a key pressed during it answers nothing.
     t.discard_input()?;
-    t.write(&render(p, tier, st, t.width()))?;
+    t.write(&render(p, tier, st, t.width(), t.height()))?;
     loop {
         // Caps lock or an emphatic Y should still work.
         let key = match t.key()? {
@@ -600,6 +781,10 @@ mod tests {
     struct Scripted {
         keys: Vec<Key>,
         lines: Vec<Option<String>>,
+        /// Rows the terminal has; the menu folds a taller command to it.
+        height: usize,
+        /// Everything the menu wrote.
+        out: String,
         /// Pressed before the menu asked: read first unless discarded.
         early: Vec<Key>,
         /// Become `early` when a line is read.
@@ -611,6 +796,8 @@ mod tests {
             Self {
                 keys: keys.iter().rev().copied().collect(),
                 lines: lines.iter().rev().map(|l| l.map(str::to_owned)).collect(),
+                height: 24,
+                out: String::new(),
                 early: vec![],
                 with_line: vec![],
             }
@@ -638,8 +825,12 @@ mod tests {
                 .pop()
                 .expect("menu asked for more lines than scripted"))
         }
-        fn write(&mut self, _s: &str) -> io::Result<()> {
+        fn write(&mut self, s: &str) -> io::Result<()> {
+            self.out.push_str(s);
             Ok(())
+        }
+        fn height(&self) -> usize {
+            self.height
         }
     }
 
@@ -652,9 +843,10 @@ mod tests {
         }
     }
 
-    /// The menu as text: no colour, a classic width.
+    /// The menu as text: no colour, a classic width, and rows enough that
+    /// nothing is folded.
     fn plain(p: &Proposal, tier: Option<Tier>) -> String {
-        render(p, tier, Style::new(false), 80)
+        render(p, tier, Style::new(false), 80, 200)
     }
 
     #[test]
@@ -904,7 +1096,7 @@ mod tests {
         // A terminal narrower than one hint overflows by design: pack never splits.
         for width in [24, 36, 50, 80] {
             let st = Style::new(false);
-            let out = render(&p, Some(Tier::Privileged), st, width)
+            let out = render(&p, Some(Tier::Privileged), st, width, 24)
                 + &explain(&p, st, width)
                 + &note(st, &p.explanation, width)
                 + "\n";
@@ -1014,6 +1206,196 @@ mod tests {
         let alike: Vec<&str> = out.lines().filter(|l| l.ends_with("✓ read-only")).collect();
         assert_eq!(alike.len(), 2, "{out}");
         assert!(alike[0].contains(BREAK) && !alike[1].contains(BREAK));
+    }
+
+    /// A command of `n` lines, the first and last of them telling.
+    fn tall(n: usize) -> Proposal {
+        let mut lines = vec!["rm -rf ~/work".to_owned()];
+        lines.extend((2..n).map(|i| format!("echo step {i}")));
+        lines.push("echo done".to_owned());
+        Proposal {
+            command: lines.join("\n"),
+            ..proposal()
+        }
+    }
+
+    /// The command rows of a rendering: everything before the badge.
+    fn command_rows(out: &str) -> Vec<&str> {
+        out.lines().take_while(|l| !l.contains("risk")).collect()
+    }
+
+    #[test]
+    fn a_run_of_blank_lines_is_one_counted_row() {
+        let cmd = |command: &str| Proposal {
+            command: command.into(),
+            ..proposal()
+        };
+        // Two or more blank lines fold to one dim row that counts them, set
+        // in like any later line; the lines around it are untouched.
+        let out = plain(&cmd("echo a\n\n\n\necho b"), None);
+        let rows = command_rows(&out);
+        assert_eq!(rows.len(), 3, "{out}");
+        assert!(rows[0].ends_with("echo a"));
+        assert!(rows[1].contains(BREAK) && rows[1].ends_with("(3 blank lines)"));
+        assert!(rows[2].contains(BREAK) && rows[2].ends_with("echo b"));
+        // A single blank line is still its own marked, empty row.
+        let out = plain(&cmd("echo a\n\necho b"), None);
+        let rows = command_rows(&out);
+        assert_eq!(rows.len(), 3, "{out}");
+        assert!(rows[1].trim_end().ends_with(BREAK) && !out.contains("blank"));
+        // Blank padding at the top is counted too, as the first row.
+        let out = plain(&cmd("\n\necho a"), None);
+        let rows = command_rows(&out);
+        assert!(rows[0].ends_with("(2 blank lines)") && !rows[0].contains(BREAK));
+        assert!(rows[1].ends_with("echo a"));
+        // What is pasted or printed is the command as written.
+        let padded = "echo a\n\n\n\necho b";
+        assert_eq!(pasteable(padded), (padded.to_owned(), false));
+        assert_eq!(
+            items(padded),
+            [Item::Line("echo a"), Item::Blanks(3), Item::Line("echo b")]
+        );
+        assert_eq!(
+            items("a\n\nb\n"),
+            [Item::Line("a"), Item::Line(""), Item::Line("b")]
+        );
+    }
+
+    #[test]
+    fn a_tall_command_keeps_its_first_and_last_lines_in_view() {
+        let st = Style::new(false);
+        let p = tall(30);
+        let out = render(&p, None, st, 80, 12);
+        assert!(out.lines().count() <= 12, "{out}");
+        let rows = command_rows(&out);
+        assert!(rows[0].ends_with("rm -rf ~/work"), "{out}");
+        assert!(rows.last().unwrap().ends_with("echo done"), "{out}");
+        // One dim counted row stands for the hidden lines, and the badge
+        // says how long the command really is.
+        let folds: Vec<&&str> = rows.iter().filter(|l| l.contains("more lines")).collect();
+        assert_eq!(folds.len(), 1, "{out}");
+        assert!(folds[0].contains(BREAK));
+        let shown = rows.len() - 1;
+        assert!(
+            folds[0].ends_with(&format!("… {} more lines …", 30 - shown)),
+            "{out}"
+        );
+        assert!(
+            out.contains("risk unknown (no parser yet) · 30 lines"),
+            "{out}"
+        );
+        // The rows kept on either side are whole lines, each still marked.
+        assert!(rows[1..].iter().all(|l| l.contains(BREAK)), "{out}");
+        // The badge, the warning and the keys are all still there.
+        assert!(out.contains("destructive") && out.contains("y run"));
+
+        // The same at the width of a phone: the hints take more rows, the
+        // command gets fewer, the counted badge wraps like any row, and the
+        // whole thing still fits.
+        let out = render(&p, None, st, 40, 16);
+        assert!(out.lines().count() <= 16, "{out}");
+        assert!(out.lines().next().unwrap().ends_with("rm -rf ~/work"));
+        assert!(out.contains("more lines") && out.contains("· 30"), "{out}");
+
+        // Blank padding is collapsed before anything is folded, and when the
+        // fold does hide a run its lines count as what they are: 35 lines,
+        // the first and last kept, the run and three others hidden.
+        let padded = Proposal {
+            command: format!(
+                "rm -rf ~/work{}echo a\necho b\necho c\necho hello",
+                "\n".repeat(31)
+            ),
+            ..proposal()
+        };
+        let out = render(&padded, None, st, 80, 200);
+        assert!(out.contains("(30 blank lines)") && !out.contains("more line"));
+        assert_eq!(command_rows(&out).len(), 6);
+        let out = render(&padded, None, st, 80, 7);
+        assert!(out.lines().count() <= 7, "{out}");
+        assert!(
+            out.contains("… 33 more lines …") && out.contains("· 35 lines"),
+            "{out}"
+        );
+        assert!(out.lines().next().unwrap().ends_with("rm -rf ~/work"));
+        assert!(command_rows(&out).last().unwrap().ends_with("echo hello"));
+
+        // A single line too tall to keep whole is cut, not dropped.
+        let one = Proposal {
+            command: format!("echo {}end", "word ".repeat(200)),
+            ..proposal()
+        };
+        let out = render(&one, None, st, 80, 12);
+        assert!(out.lines().count() <= 12, "{out}");
+        let first = out.lines().next().unwrap();
+        assert!(
+            first.contains("echo word") && first.ends_with(" word"),
+            "{out}"
+        );
+        assert!(
+            out.contains("… 1 more line …") && out.contains("· 1 line\n"),
+            "{out}"
+        );
+        assert!(command_rows(&out).last().unwrap().ends_with("end"));
+    }
+
+    #[test]
+    fn nothing_is_folded_when_the_command_fits() {
+        let st = Style::new(false);
+        // 30 command rows, the badge, the warning, a blank row and the hints
+        // make 34: that height shows every line.
+        let p = tall(30);
+        let out = render(&p, None, st, 80, 34);
+        assert_eq!(out.lines().count(), 34, "{out}");
+        assert_eq!(command_rows(&out).len(), 30);
+        assert!(
+            !out.contains("more line") && !out.contains("30 lines"),
+            "{out}"
+        );
+        assert_eq!(out, render(&p, None, st, 80, 200));
+        // One row short, and it folds.
+        let out = render(&p, None, st, 80, 33);
+        assert!(
+            out.lines().count() <= 33 && out.contains("more lines"),
+            "{out}"
+        );
+
+        // The menu folds to the terminal's own height.
+        let mut t = Scripted::new(&[Key::Char('q')], &[]);
+        t.height = 10;
+        assert_eq!(menu(&mut t, &p, None).unwrap(), Outcome::Quit);
+        assert!(t.out.contains("more lines") && t.out.lines().count() <= 10);
+        let mut t = Scripted::new(&[Key::Char('q')], &[]);
+        t.height = 40;
+        menu(&mut t, &p, None).unwrap();
+        assert!(!t.out.contains("more lines"));
+    }
+
+    #[test]
+    fn every_rendered_line_fits_the_height() {
+        let st = Style::new(false);
+        let p = Proposal {
+            warnings: vec!["a".into(), "b".into()],
+            placeholders: vec!["user".into()],
+            ..tall(40)
+        };
+        // Below a row each side of the fold the menu overflows by design, so
+        // the heights leave at least three rows for the command.
+        for width in [32, 48, 80] {
+            for height in [12, 16, 24, 40] {
+                let out = render(&p, Some(Tier::Privileged), st, width, height);
+                let rows = out.lines().count();
+                assert!(rows <= height, "{width}x{height}: {rows} rows\n{out}");
+                assert!(out.lines().next().unwrap().ends_with("rm -rf ~/work"));
+                assert!(command_rows_of(&out).last().unwrap().ends_with("echo done"));
+            }
+        }
+    }
+
+    /// `command_rows` for a badge other than the unknown one.
+    fn command_rows_of(out: &str) -> Vec<&str> {
+        out.lines()
+            .take_while(|l| !l.contains("privileged"))
+            .collect()
     }
 
     #[test]

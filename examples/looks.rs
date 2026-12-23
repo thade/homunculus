@@ -1,7 +1,7 @@
 //! Throwaway gallery of menu looks, drawn by the real `render`, so what it
 //! shows is what `hm` shows. Default mode walks the states: every tier, a
 //! command with placeholders, the lines that follow a keypress, a long
-//! command, and the whole thing without colour.
+//! command, a tall one, and the whole thing without colour.
 //!
 //!     cargo run --example looks
 //!     cargo run --example looks -- mascots    (mascot candidates, kept for later)
@@ -16,9 +16,14 @@ fn width() -> usize {
     Tty::open().map_or(80, |t| t.width())
 }
 
-/// `render` at the terminal's width.
+/// Its height, likewise.
+fn height() -> usize {
+    Tty::open().map_or(24, |t| t.height())
+}
+
+/// `render` at the terminal's width and height.
 fn render_(p: &Proposal, tier: Option<Tier>, st: Style) -> String {
-    render(p, tier, st, width())
+    render(p, tier, st, width(), height())
 }
 
 const R: &str = "\x1b[0m";
@@ -142,7 +147,10 @@ fn states() {
         "narrow terminal",
         "the same at 48 columns: hints wrap between keys",
     );
-    print!("{}", render(&long, Some(Tier::WriteLocal), st, 48));
+    print!(
+        "{}",
+        render(&long, Some(Tier::WriteLocal), st, 48, height())
+    );
 
     title(
         "cut word",
@@ -153,10 +161,34 @@ fn states() {
         &["runs whatever the archive contains"],
         &[],
     );
-    print!("{}", render(&url, None, st, 48));
+    print!("{}", render(&url, None, st, 48, height()));
 
     title("very narrow", "32 columns: the hints go three to a row");
-    print!("{}", render(&sudo, Some(Tier::Privileged), st, 32));
+    print!(
+        "{}",
+        render(&sudo, Some(Tier::Privileged), st, 32, height())
+    );
+
+    title(
+        "multi-line command",
+        "a row per line, the indent kept; a run of blank lines is one counted row",
+    );
+    let script = proposal(
+        "for f in *.log; do\n    gzip -k \"$f\"\n\n\n\n    mv \"$f.gz\" archive/\ndone",
+        &[],
+        &[],
+    );
+    print!("{}", render_(&script, Some(Tier::WriteLocal), st));
+
+    title(
+        "tall command",
+        "thirty lines drawn in 14 rows: the first and last lines stay, the fold and the badge count",
+    );
+    let mut lines = vec!["rm -rf ~/work".to_owned()];
+    lines.extend((2..30).map(|i| format!("echo step {i}")));
+    lines.push("echo done".to_owned());
+    let tall = proposal(&lines.join("\n"), &["destructive"], &[]);
+    print!("{}", render(&tall, Some(Tier::WriteWide), st, width(), 14));
 
     title("no colour", "NO_COLOR or TERM=dumb: the same rows, plain");
     print!(

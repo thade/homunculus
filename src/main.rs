@@ -182,7 +182,7 @@ fn main_inner() -> anyhow::Result<ExitCode> {
         // No parser yet, so the tier is unknown and the menu rounds up.
         let outcome = if cfg.confirm == Confirm::Prompt {
             // No keys to press, but the proposal is shown the same way.
-            tty.write(&body(&proposal, None, st, tty.width()))?;
+            tty.write(&body(&proposal, None, st, tty.width(), tty.height()))?;
             Outcome::Prompt(proposal.command.clone())
         } else {
             menu(&mut tty, &proposal, None)?
