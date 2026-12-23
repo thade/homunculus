@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 
 use homunculus::config::Confirm;
+use homunculus::hook::{self, Action, Hook};
 use homunculus::model::Request;
 use homunculus::provider::{Event, Host};
 use homunculus::ui::{Outcome, Style, Terminal, Tty, body, menu, pasteable, prose, say};
@@ -83,6 +84,10 @@ impl Host for CliHost {
 /// screen is not the command, so it must not be pasted as if it were.
 const NOT_EXACT: &str = "hidden characters are shown as escapes: the printed command is not exact";
 
+/// Shown with a command such as `cd` when no shell hook will carry it out.
+const NO_HOOK: &str = "this only affects the shell it runs in, which ends with it; \
+     to run it in yours, add eval \"$(hm --init zsh)\" to ~/.zshrc";
+
 /// The command on stdout. A pipe gets the exact bytes. A person at a
 /// terminal gets it escaped like the menu shows it, except that line breaks
 /// and tabs stay literal so a multi-line command still pastes. Says whether
@@ -125,8 +130,13 @@ fn main_inner() -> anyhow::Result<ExitCode> {
     if cli.fix {
         anyhow::bail!("--fix is not implemented yet");
     }
-    if let Some(shell) = cli.init {
-        anyhow::bail!("--init {shell:?} is not implemented yet");
+    match cli.init {
+        Some(Shell::Zsh) => {
+            print!("{}", hook::ZSH);
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Shell::Bash) => anyhow::bail!("--init bash is not implemented yet"),
+        None => {}
     }
     if cli.refresh {
         anyhow::bail!("--refresh is not implemented yet");
@@ -178,7 +188,11 @@ fn main_inner() -> anyhow::Result<ExitCode> {
     };
 
     let st = Style::new(tty.colour());
+    let hook = Hook::from_env();
     loop {
+        if hook.is_none() && hook::changes_shell(&proposal.command) {
+            proposal.warnings.push(NO_HOOK.into());
+        }
         // No parser yet, so the tier is unknown and the menu rounds up.
         let outcome = if cfg.confirm == Confirm::Prompt {
             // No keys to press, but the proposal is shown the same way.
@@ -190,15 +204,23 @@ fn main_inner() -> anyhow::Result<ExitCode> {
 
         match outcome {
             Outcome::Run(cmd) => {
+                if let Some(hook) = hook {
+                    hook.send(Action::to_run(&cmd), &cmd)?;
+                    return Ok(ExitCode::SUCCESS);
+                }
                 let code = run::run(&cmd)?;
                 return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
+            }
+            Outcome::Prompt(cmd) if hook.is_some() => {
+                if let Some(hook) = hook {
+                    hook.send(Action::Prompt, &cmd)?;
+                }
+                return Ok(ExitCode::SUCCESS);
             }
             Outcome::Prompt(cmd) | Outcome::Copy(cmd) => {
                 match run::copy(&cmd) {
                     Ok(tool) => {
-                        let said = format!(
-                            "copied to the clipboard with {tool}; no shell hook yet, so paste to run"
-                        );
+                        let said = format!("copied to the clipboard with {tool}; paste to run");
                         say(&mut tty, st, &said)?;
                     }
                     Err(e) => {

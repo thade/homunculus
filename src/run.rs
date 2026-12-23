@@ -1,6 +1,6 @@
 //! Acting on a menu outcome without a shell hook: run as a subprocess, or
 //! put the command on the clipboard. The hook (docs/design.md § Shell
-//! integration) replaces this with a line of JSON on fd 3.
+//! integration) replaces this: see `hook.rs`.
 
 use std::io::{self, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};

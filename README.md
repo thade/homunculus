@@ -19,14 +19,23 @@ If a command fails, `hm --fix` retries it.
 
 ## Status
 
-Early. `hm "<request>"` asks a real model, shows the menu, and runs the command as a subprocess on `y`; refine, explain, copy and quit work. No risk tiers yet, so every command shows as unknown risk and needs `y`. No shell hook or sessions yet. See [docs/design.md](docs/design.md).
+Early. `hm "<request>"` asks a real model, shows the menu, and runs the command on `y`; refine, explain, copy and quit work, and so does the zsh hook. No risk tiers yet, so every command shows as unknown risk and needs `y`. No sessions yet, so `-c` and `--fix` do not work. See [docs/design.md](docs/design.md).
+
+## Install
+
+```
+cargo install --path .
+echo 'eval "$(hm --init zsh)"' >> ~/.zshrc
+```
+
+Set `ANTHROPIC_API_KEY`, or see [Providers](#providers). Every request sends the provider the names of the files in the current directory and which common tools are installed.
 
 ## How it works
 
 - An LLM proposes the command. You always see it before it runs.
 - Commands are parsed, not trusted. Anything that writes, deletes, or needs `sudo` asks for more than a keypress. The model can add warnings but cannot lower the risk level.
 - Only tools installed on your machine are used. If none fit, `hm` offers the install command instead.
-- With the shell hook (`eval "$(hm --init zsh)"`), commands run in your shell, so `cd` works and the command lands in your history.
+- With the shell hook (`eval "$(hm --init zsh)"`), `cd` and `export` act on your shell, Tab puts the command on your prompt to edit, and what ran lands in your history.
 - `~/.homunculus/` holds a generated description of your machine and your own rules, like "use ufw" or "media lives in /mnt/media".
 
 ## Providers

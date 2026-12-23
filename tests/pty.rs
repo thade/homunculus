@@ -1,15 +1,24 @@
-//! Runs tests/pty.sh against the built binary. The script skips itself when
-//! `expect` is not installed, so this never fails for want of a tool.
+//! Runs the expect scripts against the built binary. Each skips itself when
+//! a tool it needs is not installed, so these never fail for want of one.
 
 use std::process::Command;
 
-#[test]
-fn menu_works_on_a_pty_and_restores_the_terminal() {
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pty.sh");
+fn passes(script: &str) {
+    let path = format!("{}/tests/{script}", env!("CARGO_MANIFEST_DIR"));
     let status = Command::new("sh")
-        .arg(script)
+        .arg(path)
         .env("HM", env!("CARGO_BIN_EXE_hm"))
         .status()
         .expect("sh");
-    assert!(status.success(), "tests/pty.sh failed");
+    assert!(status.success(), "tests/{script} failed");
+}
+
+#[test]
+fn menu_works_on_a_pty_and_restores_the_terminal() {
+    passes("pty.sh");
+}
+
+#[test]
+fn the_zsh_hook_acts_in_the_users_shell() {
+    passes("zsh_hook.sh");
 }

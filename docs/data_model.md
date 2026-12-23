@@ -85,10 +85,11 @@ The model returns a `Proposal`. The binary parses `command`, expands aliases, re
 
 ## Hook protocol
 
-The binary writes one line of JSON to fd 3 and exits. The shell function reads it and acts.
+The hook sets `HM_HOOK_FD=3` and opens that descriptor. The binary writes the decision to it and exits: a line with the action (`run`, `shell` or `prompt`), then the command as it is, line breaks included, to the end. Plain text because the reader is a shell function. No output means there is nothing to do (quit, copied, `-n`, an error). A command with a NUL in it is refused, since a shell would run less than was shown.
 
-```json
-{"action": "run", "cmd": "find . -type f -iname '*.mkv'", "step": "k3f9"}
+```
+run
+find . -type f -iname '*.mkv'
 ```
 
-After the command finishes, the function calls `hm --exit <code> --step <id>` so the exit code lands on the right step and the post-run menu can show on failure. For `prompt`, the function's next precmd hook records what was run via `fc -ln -1` against the same step id.
+Sessions (milestone 5) will add the step id to the first line. After the command finishes, the function calls `hm --exit <code> --step <id>` so the exit code lands on the right step and the post-run menu can show on failure. For `prompt`, the function's next precmd hook records what was run via `fc -ln -1` against the same step id.
