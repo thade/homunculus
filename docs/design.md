@@ -63,24 +63,27 @@ The menu is an inline widget on `/dev/tty`, not a full-screen TUI: stdout stays 
 
 ## Shell integration
 
-`eval "$(hm --init zsh)"` defines an `hm` function. The binary draws UI on `/dev/tty` and returns `{action, cmd, step}` on fd 3; the function acts in the parent shell so `cd`/`export` persist and the command lands in history.
+`eval "$(hm --init zsh)"` defines an `hm` function (`src/hook.zsh`). The binary draws UI on `/dev/tty` and returns the decision on fd 3 (`src/hook.rs`): a line with the action, then the command. The function acts on it once the binary has exited, so job control, Ctrl-C and exit codes are the shell's own.
 
 | action   | behaviour                                          | used for                          |
 |----------|----------------------------------------------------|-----------------------------------|
-| `run`    | `eval` in parent shell, nothing piped; `print -s` so the command lands in history | default |
-| `prompt` | `print -z` / bash `READLINE_LINE`                   | Tab, placeholders                 |
+| `run`    | `bash -c`, after `print -s` so the command lands in history | default                  |
+| `shell`  | put on the next prompt and entered there, as if typed | `cd`, `export`, `source`, …     |
+| `prompt` | put on the next prompt and left there (`print -z`) | Tab, placeholders                 |
+
+What runs is what was read: the model writes bash and the parser will parse bash, so bash runs it, not zsh under `emulate sh`, which is a third language. Only a command that is about the shell itself runs in zsh. It is entered at the prompt rather than `eval`ed in the function, where a sourced file's `typeset` would be local and `emulate sh` would break a `.zshrc`. `!` history is off for that one line, since the command is meant as shown. Until the parser exists, `changes_shell` picks these out by command name, outside subshells; anything with `exit`, `set`, `trap` or `exec` in it stays in bash, since at the prompt `cd x || exit 1` would close the terminal. Aliases apply on this route, as they do to anything typed.
+
+`hm` is aliased to `noglob hm`, so an unquoted `*` or `?` in a request reaches the model.
 
 Nothing is captured. Piping stdout or stderr changes program behaviour (`ls` drops columns, `git` stops paging, progress bars vanish), and a pty capture does not run in the parent shell. `hm --fix` works from the exit code and the command alone. Output capture, if it ever comes, is in-binary with a pty crate (see future.md).
 
-The zsh function evals under `emulate -L sh`. The parser is bash; zsh-only syntax (glob qualifiers, `${(e)x}`, `=cmd`) must not run. `cd` and `export` still persist.
-
 Editing happens in the shell's own line editor via `prompt`; there is no in-binary editor.
 
-After `run`, the function calls `hm --exit <code> --step <id>`; non-zero shows the post-run menu.
+With sessions (milestone 5), after `run` the function calls `hm --exit <code> --step <id>`; non-zero shows the post-run menu.
 
 Session identity is `$$` plus the tty name, computed by the function on each call and never exported, so tmux panes, subshells and `sudo -E` do not share a session.
 
-Without the hook: binary runs commands as a subprocess (`bash -c`, or `sh -c` where bash is absent; terminal inherited, exit code passed through, signal deaths as 128+n, Ctrl-C left to the command), Tab and `[c]` copy to the clipboard (`pbcopy`, `wl-copy`, `xclip`, `xsel`), warns on shell-state commands.
+Without the hook: binary runs commands as a subprocess (`bash -c`, or `sh -c` where bash is absent; terminal inherited, exit code passed through, signal deaths as 128+n, Ctrl-C left to the command), Tab and `[c]` copy to the clipboard (`pbcopy`, `wl-copy`, `xclip`, `xsel`), and a command that changes the shell carries a warning that it will not last.
 
 ## Program availability
 
@@ -162,7 +165,7 @@ Three wires (`src/provider/`):
 0. Eval corpus: requests with expected command shape and expected risk tier, runnable against any provider. Doubles as the parser's test suite and is the only way to tell whether a prompt or model change made things worse.
 1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start. *Done, with the tier stubbed as unknown.*
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet.
-3. zsh hook: run in parent shell under `emulate -L sh`, prompt handoff, history.
+3. zsh hook: bash for ordinary commands, the prompt for ones that change the shell, prompt handoff, history. *Done; the cursor does not go to a placeholder yet.*
 4. host.md generation + practices.md + context bundle + tool probe (*done*) + redaction.
 5. Sessions + `hm -c` + post-run fix menu.
 6. Safe lookups.
