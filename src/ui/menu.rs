@@ -93,6 +93,16 @@ impl Style {
         }
     }
 
+    /// Takes the last `rows` rows back off the screen; nothing when off, as
+    /// a dumb terminal could not.
+    fn erase(self, rows: usize) -> String {
+        if self.on {
+            format!("\x1b[{rows}A\x1b[J")
+        } else {
+            String::new()
+        }
+    }
+
     /// A key hint: the key stands out, the label recedes.
     fn key(self, k: &str, label: &str) -> String {
         format!("{} {}", self.bold(&self.cyan(k)), self.dim(label))
@@ -730,8 +740,66 @@ pub fn say(t: &mut dyn Terminal, st: Style, s: &str) -> io::Result<()> {
     t.write(&(note(st, s, width) + "\n"))
 }
 
-/// Show the proposal and wait for a decision. Ignores keys that mean nothing.
+/// A line that says the model is at work, for as long as this lives. A failed
+/// write is ignored: the answer matters more than the line.
+pub struct Thinking<'t> {
+    t: &'t mut dyn Terminal,
+    rows: usize,
+}
+
+impl<'t> Thinking<'t> {
+    pub fn new(t: &'t mut dyn Terminal) -> Self {
+        let mut line = Self { t, rows: 0 };
+        line.show();
+        line
+    }
+
+    pub fn show(&mut self) {
+        let text = note(Style::new(self.t.colour()), "thinking…", self.t.width()) + "\n";
+        self.rows = text.lines().count();
+        let _ = self.t.write(&text);
+    }
+
+    /// Before anything else is written, or it would be taken for the line.
+    pub fn hide(&mut self) {
+        let _ = self.t.write(&Style::new(self.t.colour()).erase(self.rows));
+    }
+}
+
+impl Drop for Thinking<'_> {
+    fn drop(&mut self) {
+        self.hide();
+    }
+}
+
+/// Show the proposal and wait for a decision. The key hints then go, since the
+/// keys do nothing any more, unless something was written below them.
 pub fn menu(t: &mut dyn Terminal, p: &Proposal, risk: &Risk) -> io::Result<Outcome> {
+    let st = Style::new(t.colour());
+    // The model call takes seconds; a key pressed during it answers nothing.
+    t.discard_input()?;
+    let width = t.width();
+    t.write(&render(p, risk, st, width, t.height()))?;
+    let mut below = false;
+    let outcome = decide(t, p, risk, st, &mut below)?;
+    // After a resize the terminal has wrapped the rows anew, and counting
+    // them could take off part of the command.
+    if !below && t.width() == width {
+        let room = width.saturating_sub(GUTTER).max(1);
+        t.write(&st.erase(1 + hints(p, risk.tier, st, room).len()))?;
+    }
+    Ok(outcome)
+}
+
+/// Reads keys until one decides, ignoring those that mean nothing. `below` is
+/// set once anything has been written under the menu.
+fn decide(
+    t: &mut dyn Terminal,
+    p: &Proposal,
+    risk: &Risk,
+    st: Style,
+    below: &mut bool,
+) -> io::Result<Outcome> {
     // A command with placeholders cannot run as-is: the run keys hand it to
     // the prompt instead, and the menu stays so ? and r still work.
     let fill = !p.placeholders.is_empty();
@@ -748,10 +816,6 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, risk: &Risk) -> io::Result<Outco
             Outcome::Run(cmd())
         }
     };
-    let st = Style::new(t.colour());
-    // The model call takes seconds; a key pressed during it answers nothing.
-    t.discard_input()?;
-    t.write(&render(p, risk, st, t.width(), t.height()))?;
     loop {
         // Caps lock or an emphatic Y should still work.
         let key = match t.key()? {
@@ -763,6 +827,7 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, risk: &Risk) -> io::Result<Outco
             Key::Enter => say(t, st, "this command needs y to run")?,
             Key::Char('y') if need == Confirm::Y => return Ok(run()),
             Key::Char('y') if need == Confirm::TypedYes => {
+                *below = true;
                 match t.line(&note(st, "type yes to run: ", t.width()))? {
                     Some(s) if s.trim() == "yes" => return Ok(run()),
                     _ => {
@@ -772,21 +837,25 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, risk: &Risk) -> io::Result<Outco
                 }
             }
             Key::Char('y') => return Ok(run()),
-            Key::Char('r') => match t.line(&note(st, "refine: ", t.width()))? {
-                Some(s) if !s.trim().is_empty() => {
-                    return Ok(Outcome::Refine(s.trim().to_owned()));
+            Key::Char('r') => {
+                *below = true;
+                match t.line(&note(st, "refine: ", t.width()))? {
+                    Some(s) if !s.trim().is_empty() => {
+                        return Ok(Outcome::Refine(s.trim().to_owned()));
+                    }
+                    // Text pasted along with the `r` was meant for the line,
+                    // and must not be read as menu keys now.
+                    _ => t.discard_input()?,
                 }
-                // Text pasted along with the `r` was meant for the line, and
-                // must not be read as menu keys now.
-                _ => t.discard_input()?,
-            },
+            }
             // The width is asked again: the menu may have sat open through a resize.
             Key::Char('?') => t.write(&explain(p, st, t.width()))?,
             Key::Char('c') => return Ok(Outcome::Copy(cmd())),
             Key::Tab => return Ok(Outcome::Prompt(cmd())),
             Key::Char('q') | Key::Esc | Key::CtrlC => return Ok(Outcome::Quit),
-            _ => {}
+            _ => continue,
         }
+        *below = true;
     }
 }
 
@@ -799,6 +868,9 @@ mod tests {
         lines: Vec<Option<String>>,
         /// Rows the terminal has; the menu folds a taller command to it.
         height: usize,
+        colour: bool,
+        /// Columns across, the last one for every later ask.
+        widths: Vec<usize>,
         /// Everything the menu wrote.
         out: String,
         /// Pressed before the menu asked: read first unless discarded.
@@ -813,6 +885,8 @@ mod tests {
                 keys: keys.iter().rev().copied().collect(),
                 lines: lines.iter().rev().map(|l| l.map(str::to_owned)).collect(),
                 height: 24,
+                colour: false,
+                widths: vec![80],
                 out: String::new(),
                 early: vec![],
                 with_line: vec![],
@@ -847,6 +921,13 @@ mod tests {
         }
         fn height(&self) -> usize {
             self.height
+        }
+        fn colour(&self) -> bool {
+            self.colour
+        }
+        fn width(&self) -> usize {
+            // Narrower once the menu has been drawn.
+            self.widths[usize::from(!self.out.is_empty()).min(self.widths.len() - 1)]
         }
     }
 
@@ -883,6 +964,42 @@ mod tests {
             menu(&mut t, &proposal(), &wide()).unwrap(),
             Outcome::Run("rm -rf build".into())
         );
+    }
+
+    #[test]
+    fn the_keys_go_once_one_has_decided() {
+        let erased = |keys: &[Key], colour, widths: &[usize]| {
+            let mut t = Scripted::new(keys, &[]);
+            t.colour = colour;
+            t.widths = widths.to_vec();
+            menu(&mut t, &proposal(), &Tier::Read.into()).unwrap();
+            let at = t.out.find("\x1b[J")?;
+            assert_eq!(at + 3, t.out.len(), "the last thing written");
+            let rows = t.out[..at].rsplit("\x1b[").next()?.strip_suffix('A')?;
+            Some(rows.parse::<usize>().unwrap())
+        };
+        // The blank row and the hints, however many rows those take.
+        assert_eq!(erased(&[Key::Enter], true, &[80]), Some(2));
+        assert_eq!(erased(&[Key::Char('q')], true, &[80]), Some(2));
+        assert_eq!(erased(&[Key::Other, Key::Enter], true, &[30]), Some(3));
+        // Not with something below them, on a resized or a plain terminal.
+        assert_eq!(erased(&[Key::Char('?'), Key::Enter], true, &[80]), None);
+        assert_eq!(erased(&[Key::Enter], true, &[80, 60]), None);
+        assert_eq!(erased(&[Key::Enter], false, &[80]), None);
+    }
+
+    #[test]
+    fn the_thinking_line_is_taken_back() {
+        let mut t = Scripted::new(&[], &[]);
+        t.colour = true;
+        drop(Thinking::new(&mut t));
+        assert!(t.out.contains("thinking…"));
+        assert!(t.out.ends_with("\n\x1b[1A\x1b[J"), "{:?}", t.out);
+
+        // Without escapes it stays, a line of its own.
+        let mut t = Scripted::new(&[], &[]);
+        drop(Thinking::new(&mut t));
+        assert_eq!(t.out, "   thinking…\n");
     }
 
     #[test]

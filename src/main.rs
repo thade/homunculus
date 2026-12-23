@@ -8,7 +8,9 @@ use homunculus::hook::{self, Action, Hook};
 use homunculus::model::{Context, Proposal, Request, Tier};
 use homunculus::provider::{Event, Host, Provider};
 use homunculus::risk::{self, Risk};
-use homunculus::ui::{Outcome, Style, Terminal, Tty, badge, body, menu, pasteable, prose, say};
+use homunculus::ui::{
+    Outcome, Style, Terminal, Thinking, Tty, badge, body, menu, pasteable, prose, say,
+};
 use homunculus::{config, context, provider, run};
 
 #[derive(Parser)]
@@ -56,9 +58,12 @@ enum Shell {
 
 /// What the binary gives the provider. Lookups are not built yet
 /// (docs/design.md § Safe lookups), so none are offered; retries are shown on stderr so the user knows why nothing is happening.
-struct CliHost;
+struct CliHost<'t> {
+    /// On the screen while the model is asked, if there is one.
+    thinking: Option<Thinking<'t>>,
+}
 
-impl Host for CliHost {
+impl Host for CliHost<'_> {
     fn can_lookup(&self) -> bool {
         false
     }
@@ -74,7 +79,13 @@ impl Host for CliHost {
                 attempt,
                 delay,
             } => {
+                if let Some(line) = &mut self.thinking {
+                    line.hide();
+                }
                 eprintln!("hm: {cause}; retry {attempt} in {}s", delay.as_secs());
+                if let Some(line) = &mut self.thinking {
+                    line.show();
+                }
             }
         }
     }
@@ -87,6 +98,9 @@ const NOT_EXACT: &str = "hidden characters are shown as escapes: the printed com
 /// Shown with a command such as `cd` when no shell hook will carry it out.
 const NO_HOOK: &str = "this only affects the shell it runs in, which ends with it; \
      to run it in yours, add eval \"$(hm --init zsh)\" to ~/.zshrc";
+
+/// Said when a command starts: it may take long to print anything.
+const RUNNING: &str = "running… (Ctrl-C stops it)";
 
 /// The command on stdout. A pipe gets the exact bytes. A person at a
 /// terminal gets it escaped like the menu shows it, except that line breaks
@@ -105,8 +119,16 @@ fn print_command(cmd: &str) -> bool {
 
 /// Asks the model. Under `--ro` a command that may write goes back once with
 /// the reasons.
-fn propose(provider: &dyn Provider, req: &Request, ctx: &Context) -> anyhow::Result<Proposal> {
-    let proposal = provider.propose(req, ctx, &mut CliHost)?;
+fn propose(
+    provider: &dyn Provider,
+    req: &Request,
+    ctx: &Context,
+    tty: Option<&mut Tty>,
+) -> anyhow::Result<Proposal> {
+    let mut host = CliHost {
+        thinking: tty.map(|t| Thinking::new(t)),
+    };
+    let proposal = provider.propose(req, ctx, &mut host)?;
     let risk = risk::of(&proposal);
     if !req.read_only || risk.tier == Tier::Read {
         return Ok(proposal);
@@ -117,7 +139,7 @@ fn propose(provider: &dyn Provider, req: &Request, ctx: &Context) -> anyhow::Res
         risk.reasons.join("; ")
     );
     let again = provider::refine(req, &proposal.command, &change);
-    Ok(provider.propose(&again, ctx, &mut CliHost)?)
+    Ok(provider.propose(&again, ctx, &mut host)?)
 }
 
 /// The cap of `--ro`, on whatever is about to be shown or printed.
@@ -181,21 +203,24 @@ fn main_inner() -> anyhow::Result<ExitCode> {
     };
     let cfg = config::load()?;
     let ctx = context::build()?;
+    // -n, or no terminal: print the command and stop.
+    let mut tty = if cli.print_only { None } else { Tty::open() };
     // Test hook: HM_FAKE_PROPOSAL holds a Proposal as JSON, so the menu can be
     // driven on a pty (tests/pty.sh) without a model or a key.
     let (provider, mut proposal) = match std::env::var("HM_FAKE_PROPOSAL") {
-        Ok(json) => (None, serde_json::from_str(&json)?),
+        Ok(json) => {
+            drop(tty.as_mut().map(|t| Thinking::new(t)));
+            (None, serde_json::from_str(&json)?)
+        }
         Err(_) => {
             let p = provider::from_config(&cfg.provider)?;
-            let proposal = propose(&*p, &req, &ctx)?;
+            let proposal = propose(&*p, &req, &ctx, tty.as_mut())?;
             (Some(p), proposal)
         }
     };
 
     let mut risk = capped(&req, &proposal)?;
 
-    // -n, or no terminal: print the command and stop.
-    let tty = if cli.print_only { None } else { Tty::open() };
     if cli.time_to_input {
         eprintln!("hm: {:.2}s to input", started.elapsed().as_secs_f64());
     }
@@ -237,9 +262,15 @@ fn main_inner() -> anyhow::Result<ExitCode> {
         match outcome {
             Outcome::Run(cmd) => {
                 if let Some(hook) = hook {
-                    hook.send(Action::to_run(&cmd), &cmd)?;
+                    let action = Action::to_run(&cmd);
+                    hook.send(action, &cmd)?;
+                    // The others show up at the prompt at once.
+                    if action == Action::Run {
+                        say(&mut tty, st, RUNNING)?;
+                    }
                     return Ok(ExitCode::SUCCESS);
                 }
+                say(&mut tty, st, RUNNING)?;
                 let code = run::run(&cmd)?;
                 return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
             }
@@ -269,7 +300,7 @@ fn main_inner() -> anyhow::Result<ExitCode> {
                     anyhow::bail!("refine needs a model; unset HM_FAKE_PROPOSAL");
                 };
                 let again = provider::refine(&req, &proposal.command, &change);
-                proposal = propose(&**provider, &again, &ctx)?;
+                proposal = propose(&**provider, &again, &ctx, Some(&mut tty))?;
                 risk = capped(&req, &proposal)?;
             }
             Outcome::Quit => return Ok(ExitCode::SUCCESS),

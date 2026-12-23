@@ -54,6 +54,7 @@ need "ready> "
 
 # An ordinary command runs under bash, and hm returns its exit code.
 hm RUN y
+need "running"
 need "sum=42 bash=yes"
 need "ready> "
 send "echo code=\$((\$?+100))\r"
