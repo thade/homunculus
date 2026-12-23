@@ -67,14 +67,21 @@ impl Hook {
         }
     }
 
-    /// Hands the command over. The shell acts on it once hm has exited.
-    pub fn send(mut self, action: Action, cmd: &str) -> io::Result<()> {
-        write_decision(&mut self.out, action, cmd)
+    /// Hands the command over. The shell acts on it once hm has exited, and
+    /// reports how `step` ended if there is one.
+    pub fn send(mut self, action: Action, step: Option<&str>, cmd: &str) -> io::Result<()> {
+        write_decision(&mut self.out, action, step, cmd)
     }
 }
 
-/// A line with the action, then the command as it is, line breaks included.
-fn write_decision(out: &mut dyn Write, action: Action, cmd: &str) -> io::Result<()> {
+/// A line with the action and the step, then the command as it is, line
+/// breaks included.
+fn write_decision(
+    out: &mut dyn Write,
+    action: Action,
+    step: Option<&str>,
+    cmd: &str,
+) -> io::Result<()> {
     // A NUL ends an argument: the shell would run less than was shown.
     if cmd.contains('\0') {
         return Err(io::Error::new(
@@ -82,7 +89,8 @@ fn write_decision(out: &mut dyn Write, action: Action, cmd: &str) -> io::Result<
             "the command has a NUL character in it",
         ));
     }
-    write!(out, "{}\n{cmd}", action.name())
+    let step = step.map(|s| format!(" {s}")).unwrap_or_default();
+    write!(out, "{}{step}\n{cmd}", action.name())
 }
 
 /// Commands whose effect is on the shell that runs them, or that read
@@ -187,7 +195,7 @@ mod tests {
     fn a_decision_is_the_action_then_the_exact_command() {
         let sent = |action, cmd: &str| {
             let mut out = Vec::new();
-            write_decision(&mut out, action, cmd).map(|()| String::from_utf8(out).unwrap())
+            write_decision(&mut out, action, None, cmd).map(|()| String::from_utf8(out).unwrap())
         };
         assert_eq!(
             sent(Action::Run, "for f in *; do\n  echo \"$f\"\ndone").unwrap(),
@@ -196,5 +204,8 @@ mod tests {
         assert_eq!(sent(Action::Prompt, "ls").unwrap(), "prompt\nls");
         assert_eq!(sent(Action::to_run("cd /"), "cd /").unwrap(), "shell\ncd /");
         assert!(sent(Action::Run, "ls \0 rm").is_err());
+        let mut out = Vec::new();
+        write_decision(&mut out, Action::Run, Some("5f"), "ls").unwrap();
+        assert_eq!(out, b"run 5f\nls");
     }
 }

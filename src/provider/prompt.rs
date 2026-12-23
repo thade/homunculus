@@ -6,7 +6,8 @@ use std::fmt::Write;
 
 use serde_json::{Value, json};
 
-use crate::model::{Context, Proposal, Request};
+use crate::failure;
+use crate::model::{Context, Proposal, Request, Step, Tier};
 use crate::provider::Error;
 
 pub const LOOKUP: &str = "lookup";
@@ -36,7 +37,7 @@ pub fn system(ctx: &Context, protocol: &str, lookups: bool) -> String {
          {protocol} Only use programs that are present. \
          Loops over files must redirect stdin from /dev/null. \
          A follow-up builds on the most recent step: reuse its command if that command only reads; \
-         if it wrote anything, reuse only the read-only part before the first write and never re-run the write. \
+         if it wrote anything, reuse only the read-only part before the first write and do not run the write again unless asked to. \
          `[redacted]` stands for a secret that was left out: write it as it is where the secret goes, and the user will fill it in. \
          {data}\n\n",
     );
@@ -67,12 +68,42 @@ pub fn system(ctx: &Context, protocol: &str, lookups: bool) -> String {
     if !ctx.session.is_empty() {
         s.push_str("\n# Recent steps (most recent last)\n");
         for st in &ctx.session {
-            let ran = st.executed.as_deref().unwrap_or("(not run)");
-            let exit = st.exit_code.map_or("?".to_owned(), |c| c.to_string());
-            let _ = writeln!(s, "- {} → `{}` exit={}", st.request, ran, exit);
+            step(&mut s, st, ctx);
         }
     }
     s
+}
+
+/// One earlier step: what was asked, what ran, and how it went.
+fn step(s: &mut String, st: &Step, ctx: &Context) {
+    let _ = write!(s, "\n- Asked: {}\n  ", st.request);
+    let Some(ran) = &st.executed else {
+        let _ = write!(s, "Proposed, not known to have run");
+        fenced(s, &st.command);
+        return;
+    };
+    let kind = match st.tier {
+        Tier::Read => "only reads",
+        _ => "changes something",
+    };
+    let exit = st
+        .exit_code
+        .map_or("exit code not known".to_owned(), failure::describe);
+    let _ = write!(s, "Ran ({kind}; {exit}");
+    if st.cwd != ctx.cwd {
+        let _ = write!(s, "; in {}", st.cwd.display());
+    }
+    s.push(')');
+    fenced(s, ran);
+}
+
+/// In a fence longer than any run of backticks in it.
+fn fenced(s: &mut String, command: &str) {
+    let mut fence = "```".to_owned();
+    while command.contains(&fence) {
+        fence.push('`');
+    }
+    let _ = writeln!(s, ":\n{fence}\n{command}\n{fence}");
 }
 
 pub fn user(req: &Request) -> String {
@@ -97,6 +128,23 @@ pub fn refine(original: &Request, command: &str, change: &str) -> Request {
         ),
         follow_up: false,
         read_only: original.read_only,
+    }
+}
+
+/// The request behind `hm --fix`. The step it is about is the last one in the
+/// context. hm keeps no output, so the model has to go by the exit code.
+pub fn fix(failed: &Step, read_only: bool) -> Request {
+    let exit = failed.exit_code.map(failure::describe).unwrap_or_default();
+    Request {
+        text: format!(
+            "The most recent step failed ({exit}). Propose a command that does what was asked \
+             for without failing: \"{}\". What the failed command printed was not kept, so if \
+             the cause is not plain from the command and its exit code, propose a read-only \
+             command that shows it instead. Do not propose the same command again.",
+            failed.request
+        ),
+        follow_up: false,
+        read_only,
     }
 }
 
@@ -177,26 +225,50 @@ mod tests {
 
     #[test]
     fn system_prompt_fences_listing_and_formats_exit() {
-        use crate::model::{Action, Step, Tier};
+        use crate::model::Action;
+        let ran = Step {
+            id: "x".into(),
+            request: "list".into(),
+            command: "ls".into(),
+            executed: Some("ls -l".into()),
+            cwd: "/tmp".into(),
+            tier: Tier::Read,
+            action: Action::Run,
+            exit_code: Some(0),
+            at: String::new(),
+        };
         let ctx = Context {
             host: "macOS".into(),
             ls: "a.mp3\nb.mp3\n".into(),
-            session: vec![Step {
-                id: "x".into(),
-                request: "list".into(),
-                command: "ls".into(),
-                executed: Some("ls".into()),
-                cwd: "/tmp".into(),
-                tier: Tier::Read,
-                action: Action::Run,
-                exit_code: Some(0),
-                at: String::new(),
-            }],
+            cwd: "/tmp".into(),
+            session: vec![
+                ran.clone(),
+                Step {
+                    executed: Some("echo ```".into()),
+                    cwd: "/var".into(),
+                    tier: Tier::WriteWide,
+                    exit_code: Some(127),
+                    ..ran.clone()
+                },
+                Step {
+                    executed: None,
+                    ..ran.clone()
+                },
+            ],
             ..Default::default()
         };
         let s = system(&ctx, TOOLS, false);
         assert!(s.contains("```\na.mp3\nb.mp3\n```"));
-        assert!(s.contains("exit=0"));
+        for want in [
+            "Ran (only reads; exit 0):\n```\nls -l\n```\n",
+            "Ran (changes something; exit 127: command not found; in /var):\n````\necho ```\n````\n",
+            "not known to have run:\n```\nls\n```\n",
+        ] {
+            assert!(s.contains(want), "{want}\n{s}");
+        }
+        let fix = fix(&ctx.session[1], true);
+        assert!(fix.read_only && fix.text.contains("(exit 127: command not found)"));
+        assert!(fix.text.contains("\"list\""));
         assert!(s.contains("bash/POSIX sh syntax"));
     }
 

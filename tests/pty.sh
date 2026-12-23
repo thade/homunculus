@@ -32,6 +32,9 @@ set tall {HM_FAKE_PROPOSAL="$TALL"}
 # A command that handles Ctrl-C itself and carries on.
 set env(TRAP) {{"command":"trap 'echo GOT_INT' INT; echo READY; sleep 5; exit 7","explanation":"","warnings":["a warning"]}}
 set trap {HM_FAKE_PROPOSAL="$TRAP"}
+# Fails the first time.
+set env(FAIL) {{"command":"if [ -e \"$HOME/mark\" ]; then echo FIXED; else touch \"$HOME/mark\"; exit 3; fi","explanation":"","warnings":["a warning"]}}
+set fail {HM_FAKE_PROPOSAL="$FAIL"}
 # One of each tier. The write could not succeed if it did run.
 set env(READ) {{"command":"echo READ_$((3-2))","explanation":"","warnings":[]}}
 set read {HM_FAKE_PROPOSAL="$READ"}
@@ -41,7 +44,9 @@ set env(DANGER) {{"command":"sudo -n true","explanation":"","warnings":[]}}
 set danger {HM_FAKE_PROPOSAL="$DANGER"}
 # The temp config for the prompt case; removed however the script ends.
 set cfg [exec mktemp]
-exit -onexit {exec rm -f $cfg}
+# A home of its own: hm writes down what ran.
+set env(HOME) [exec mktemp -d]
+exit -onexit {exec rm -rf $cfg $env(HOME)}
 
 spawn sh
 need "$ "
@@ -112,7 +117,33 @@ need "READY"
 sleep 0.3
 send "\003"
 need "GOT_INT"
+need "exit 7"
+send "\r"
 need "EXIT=7"
+need "$ "
+
+# Without the hook the same goes on here: a failure asks, and f runs another.
+send "$fail $hm try it; echo EXIT=\$?\r"
+need "a warning"
+send "y"
+need "exit 3"
+send "f"
+need "a warning"
+send "y"
+need "FIXED"
+need "EXIT=0"
+need "$ "
+# And -c knows of it in this terminal, by the command that is asked about.
+send "$read $hm -c and then\r"
+need "after: try it"
+need "read-only"
+send "q"
+need "$ "
+# Not in a pipe, where nobody may be there to answer.
+send "rm -f \$HOME/mark; $fail $hm try it | cat; echo EXIT=end\r"
+need "a warning"
+send "y"
+need "EXIT=end"
 need "$ "
 
 # Each tier has its key. Enter runs what only reads, and y works as well.

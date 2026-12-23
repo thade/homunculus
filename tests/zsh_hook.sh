@@ -30,20 +30,38 @@ proposal SRC {. $HM_SRC}
 proposal NOTE {cd /var # look; export HM_NOTE=ran}
 proposal TAB {echo "wow!tab"=$((50+5))}
 proposal MULTI "for i in 1 2; do\n  echo line=\$((i+60))\ndone"
+proposal FAIL {echo try=$((60+6)); [ -e "$HOME/mark" ] || { touch "$HOME/mark"; false || exit 3; }}
+proposal SLOW {echo slow=$((80+8)); sleep 1; exit 4}
+proposal ASK {ls | grep nothing-like-it}
+proposal BADCD {cd /nonexistent}
 proposal TRAP {echo up=$((70+7)); sleep 5}
 # A file whose `typeset` must reach the session.
 set env(HM_SRC) [exec mktemp]
-exit -onexit {exec rm -f $env(HM_SRC)}
+# A home of its own: hm writes down what ran.
+set env(HOME) [exec mktemp -d]
+exit -onexit {exec rm -rf $env(HM_SRC) $env(HOME)}
 exec sh -c "echo 'typeset -A HM_MAP; HM_MAP=(k mapped)' > $env(HM_SRC)"
 set env(PATH) "$env(HM_DIR):$env(PATH)"
 set env(NO_COLOR) 1
 
 # Runs hm on a proposal and answers the menu once it is up.
-proc hm {name key} {
-    send "HM_FAKE_PROPOSAL=\$$name hm what is *.nothing?\r"
+proc hm {name key {request "what is *.nothing?"}} {
+    send "HM_FAKE_PROPOSAL=\$$name hm $request\r"
     need "drawn"
     need "quit"
     send $key
+}
+
+# What hm wrote down about the last step has each of these in it.
+proc last {args} {
+    global env
+    set text [exec sh -c "cat $env(HOME)/.homunculus/sessions/*.jsonl | tail -n 1"]
+    foreach want $args {
+        if {[string first $want $text] < 0} {
+            puts "\nzsh_hook.sh: no $want in: $text"
+            exit 1
+        }
+    }
 }
 
 spawn zsh -f -i
@@ -56,6 +74,8 @@ need "ready> "
 hm RUN y
 need "running"
 need "sum=42 bash=yes"
+need "exit 7"
+send "\r"
 need "ready> "
 send "echo code=\$((\$?+100))\r"
 need "code=107"
@@ -68,6 +88,9 @@ need "ready> "
 # cd and export reach the session, and a `!` in the command is not history.
 hm CD y
 need "ready> "
+need "ready> "
+last {"executed":"cd /usr && export HM_T} {"cwd":"/usr"} {"exit_code":0}
+hm TAB q "-c and then"
 need "ready> "
 send "echo at=\${PWD}: t=\$HM_T: \$options\[banghist\]\r"
 need "at=/usr: t=hi!there: on"
@@ -97,6 +120,109 @@ sleep 0.3
 send "1\r"
 need "wow!tab=551"
 need "ready> "
+last {"action":"prompt"} {"executed":"echo \"wow!tab\"=$((50+5))1"} {"exit_code":0}
+
+# Given up at the prompt, or changed for something else: not known to have
+# run, so there is nothing to follow up on.
+hm TAB "\t"
+need "wow!tab"
+sleep 0.3
+send "\025true\r"
+need "ready> "
+last {"executed":null}
+send "hm -c more\r"
+need "does not know"
+need "ready> "
+hm TAB "\t"
+need "wow!tab"
+sleep 0.3
+send "\003"
+need "ready> "
+send "echo after=\$((90+9))\r"
+need "after=99"
+need "ready> "
+last {"executed":null}
+
+# A failure asks what to do. f gets another command, which is a step too, and
+# its exit code is the one that counts.
+hm FAIL y "try it"
+need "try=66"
+need "exit 3"
+send "f"
+need "drawn"
+need "quit"
+last {"request":"try it"} {"exit_code":3}
+send "y"
+need "try=66"
+need "ready> "
+send "echo code=\$((\$?+100))\r"
+need "code=100"
+need "ready> "
+last {"request":"try it"} {"exit_code":0}
+
+# Tab puts it at the prompt, and the exit code is still the failed one's.
+send "rm \$HOME/mark\r"
+need "ready> "
+hm FAIL y
+need "exit 3"
+send "\t"
+# The line is wider than the terminal, so its start is not on screen.
+need "exit 3; }"
+sleep 0.3
+send "\025echo code=\$((\$?+100))\r"
+need "code=103"
+need "ready> "
+
+# hm --fix does the same later, and not when nothing failed.
+send "rm \$HOME/mark\r"
+need "ready> "
+hm FAIL y "try this"
+need "exit 3"
+send "\r"
+need "ready> "
+hm FAIL y --fix
+need "try=66"
+need "ready> "
+last {"request":"try this"} {"exit_code":0}
+send "hm --fix\r"
+need "did not fail"
+need "ready> "
+
+# `grep` finding nothing is an answer: nothing is asked.
+hm ASK \r
+need "ready> "
+send "echo code=\$((\$?+100))\r"
+need "code=101"
+need "ready> "
+
+# Nor when the user has typed on: that line is for the shell, whole.
+hm SLOW y
+need "slow=88"
+send "echo typed=\$((\$?+100))\r"
+need "typed=104"
+need "ready> "
+hm SLOW y
+need "slow=88"
+send "echo half="
+sleep 2
+send "\$((\$?+100))\r"
+need "half=104"
+need "ready> "
+
+# A failed cd is written down, and does not ask.
+hm BADCD y
+need "ready> "
+need "ready> "
+last {"executed":"cd /nonexistent"} {"exit_code":1}
+
+# -c is about the folder the last command ran in.
+hm ASK \r
+need "ready> "
+send "cd /\r"
+need "ready> "
+send "hm -c more\r"
+need "another folder"
+need "ready> "
 
 # Line breaks survive the trip.
 hm MULTI y
@@ -112,6 +238,16 @@ send "\003"
 need "ready> "
 send "echo code=\$((\$?+1000))\r"
 need "code=1130"
+need "ready> "
+send "hm --fix\r"
+need "was stopped"
+need "ready> "
+# Loading the hook again does not lose the steps, and a new shell has none.
+send "eval \"\$(command hm --init zsh)\"; hm --fix\r"
+need "was stopped"
+need "ready> "
+send "zsh -f -c 'eval \"\$(command hm --init zsh)\"; hm --fix'\r"
+need "not run anything"
 need "ready> "
 
 # q does nothing, and -n still prints to a pipe.

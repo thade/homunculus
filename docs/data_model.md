@@ -17,7 +17,7 @@ Everything lives under `~/.homunculus/`. Files are plain text so they can be rea
 
 ```toml
 confirm = "menu"                # menu | prompt
-session_steps = 10              # steps kept per session
+session_steps = 10              # steps kept per session; 0 keeps none, so no -c or --fix
 lookup_timeout_s = 5            # wall clock for all lookups in one request
 
 [provider]
@@ -46,7 +46,7 @@ Markdown, written by the user. Sent to the model as-is.
 
 ### sessions/<id>.jsonl
 
-One file per terminal. The id is `$$` plus the tty name, computed by the hook on each call and never exported. Without the hook the binary uses its parent pid plus the tty instead. Holds the last N steps, one JSON object per line, appended with `O_APPEND`; no locking needed.
+One file per terminal. The id is `$$`, the tty name and a random number, set by the hook when it loads and never exported. Without the hook the binary uses its parent pid plus the tty instead. Holds the last N steps, one JSON object per line, written whole to a file beside it and moved into place. The folder is `0700` and the file `0600`.
 
 ```json
 {
@@ -62,13 +62,13 @@ One file per terminal. The id is `$$` plus the tty name, computed by the hook on
 }
 ```
 
-`command` is what the model proposed. `executed` is what the shell ran: the same for `run`, taken from shell history for `prompt`, or `null` if that could not be determined. `hm -c` builds only on steps with a known `executed` and a matching `cwd`. There is no output field; nothing is captured.
+`command` is what the model proposed. `executed` is what the shell ran: the same for `run`, the line as entered for `prompt` and for a command such as `cd`, or `null` if that is not known. `cwd` is where it ran, or for those entered at the prompt, where the shell was after. `tier` is of what ran. `exit_code` is `null` while the command runs and after Ctrl-C. `hm -c` builds only on steps with a known `executed` and a matching `cwd`. There is no output field; nothing is captured.
 
-Everything is passed through redaction before it is written.
+`request`, `command`, `executed` and `cwd` are passed through redaction before they are written.
 
 ### history.jsonl
 
-One line per request, appended forever. Same shape as a session step plus `session` and `host`. Redacted before writing. Used for the eval corpus and, later, few-shot examples (accepted steps only).
+Not built yet. One line per request, appended forever. Same shape as a session step plus `session` and `host`. Redacted before writing. Used for the eval corpus and, later, few-shot examples (accepted steps only).
 
 ## In memory
 
@@ -85,11 +85,11 @@ The model returns a `Proposal`. The binary parses `command`, expands aliases, re
 
 ## Hook protocol
 
-The hook sets `HM_HOOK_FD=3` and opens that descriptor. The binary writes the decision to it and exits: a line with the action (`run`, `shell` or `prompt`), then the command as it is, line breaks included, to the end. Plain text because the reader is a shell function. No output means there is nothing to do (quit, copied, `-n`, an error). A command with a NUL in it is refused, since a shell would run less than was shown.
+The hook sets `HM_HOOK_FD=3` and opens that descriptor. The binary writes the decision to it and exits: a line with the action (`run`, `shell` or `prompt`) and the id of the step if one was kept, then the command as it is, line breaks included, to the end. Plain text because the reader is a shell function. No output means there is nothing to do (quit, copied, `-n`, an error). A command with a NUL in it is refused, since a shell would run less than was shown.
 
 ```
-run
+run 6634bc2bf2aa4
 find . -type f -iname '*.mkv'
 ```
 
-Sessions (milestone 5) will add the step id to the first line. After the command finishes, the function calls `hm --exit <code> --step <id>` so the exit code lands on the right step and the post-run menu can show on failure. For `prompt`, the function's next precmd hook records what was run via `fc -ln -1` against the same step id.
+After `run` the function calls `hm --exit <code> --step <id>` with the same descriptor open, and hm may answer with another decision, a fix for what failed. After `shell` and `prompt` the call comes once the line has been entered and has ended, with that line in `HM_RAN` and no descriptor. `HM_SESSION` holds the session id on every call; without it hm keeps no steps and leaves the id out of the first line, which is what a hook from before sessions expects.

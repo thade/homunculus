@@ -941,5 +941,37 @@ pub(crate) fn outer(cmd: &str) -> Option<Outer> {
     Some(out)
 }
 
+/// The words of the command that decides the exit code: the last one, not
+/// counting those in a substitution. A word that is not fixed is empty.
+pub(crate) fn last_command(cmd: &str) -> Option<Vec<String>> {
+    let tree = parse(cmd)?;
+    let mut last: Option<Node> = None;
+    let mut todo = vec![tree.root_node()];
+    while let Some(n) = todo.pop() {
+        match n.kind() {
+            "command_substitution" | "process_substitution" | "function_definition" => continue,
+            "command" | "test_command" => {
+                if last.is_none_or(|l| l.start_byte() < n.start_byte()) {
+                    last = Some(n);
+                }
+                continue;
+            }
+            _ => todo.extend((0..n.child_count()).filter_map(|i| n.child(i))),
+        }
+    }
+    let last = last?;
+    if last.kind() == "test_command" {
+        return Some(vec!["test".into()]);
+    }
+    let mut cursor = last.walk();
+    let words = last
+        .child_by_field_name("name")
+        .into_iter()
+        .chain(last.children_by_field_name("argument", &mut cursor))
+        .map(|w| Word::read(w, cmd).fixed().unwrap_or_default().to_owned())
+        .collect();
+    Some(words)
+}
+
 #[cfg(test)]
 mod tests;

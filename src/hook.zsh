@@ -1,41 +1,69 @@
 # hm shell hook for zsh. In ~/.zshrc:  eval "$(hm --init zsh)"
 #
 # The menu draws on /dev/tty and the decision comes back on fd 3: a line with
-# the action, then the command. See docs/design.md, Shell integration.
+# the action and the step it is for, then the command. How the command ended
+# goes back with `hm --exit`, which may answer with another one. See
+# docs/design.md, Shell integration.
+
+# Names this shell's steps. Not exported, so a shell started from this one has
+# its own; the number tells it from an older shell with the same process id.
+# Loading the hook again keeps it.
+typeset -g +x _hm_session=${_hm_session:-$$-${TTY#/dev/}-$RANDOM}
 
 function hm {
-  local _hm_out _hm_code
-  # stdout stays the caller's, so `hm -n … | …` works.
-  { _hm_out=$(HM_HOOK_FD=3 command hm "$@" 3>&1 1>&4 4>&-) } 4>&1
-  _hm_code=$?
-  [[ -n $_hm_out ]] || return $_hm_code
-  local _hm_cmd=${_hm_out#*$'\n'}
+  local _hm_out _hm_code _hm_cmd _hm_act _hm_step
+  _hm_ask "$@"
+  while [[ -n $_hm_out ]]; do
+    _hm_act=${_hm_out%%$'\n'*}
+    _hm_cmd=${_hm_out#*$'\n'}
+    _hm_step=
+    [[ $_hm_act != *' '* ]] || _hm_step=${_hm_act#* }
 
-  case ${_hm_out%%$'\n'*} in
-    run)
-      # In the history as if typed, so the up arrow finds it.
-      print -rs -- "$_hm_cmd"
-      command ${commands[bash]:-sh} -c "$_hm_cmd"
-      ;;
-    shell)
-      # cd, export, source: entered at the next prompt rather than evaluated
-      # here, where a sourced file's `typeset` would be local to this function.
-      _hm_leave "$_hm_cmd" accept
-      ;;
-    prompt)
-      _hm_leave "$_hm_cmd"
-      ;;
-    *)
-      print -ru2 -- "hm: the shell hook is out of date; open a new shell"
-      return 1
-      ;;
-  esac
+    case ${_hm_act%% *} in
+      run)
+        # In the history as if typed, so the up arrow finds it.
+        print -rs -- "$_hm_cmd"
+        command ${commands[bash]:-sh} -c "$_hm_cmd"
+        _hm_ended $?
+        ;;
+      shell)
+        # cd, export, source: entered at the next prompt rather than evaluated
+        # here, where a sourced file's `typeset` would be local to this function.
+        _hm_leave "$_hm_cmd" "$_hm_step" accept
+        return $_hm_code
+        ;;
+      prompt)
+        _hm_leave "$_hm_cmd" "$_hm_step"
+        return $_hm_code
+        ;;
+      *)
+        print -ru2 -- "hm: the shell hook is out of date; open a new shell"
+        return 1
+        ;;
+    esac
+  done
+  return $_hm_code
+}
+
+# Runs the binary and sets _hm_out and _hm_code of the function above.
+function _hm_ask {
+  # stdout stays the caller's, so `hm -n … | …` works.
+  { _hm_out=$(HM_HOOK_FD=3 HM_SESSION=$_hm_session command hm "$@" 3>&1 1>&4 4>&-) } 4>&1
+  _hm_code=$?
+}
+
+# Tells hm how a command it handed over ended. After a failure hm may ask what
+# to do, and then _hm_out is the next command.
+function _hm_ended {
+  _hm_out=
+  [[ -z $_hm_step ]] || _hm_ask --exit $1 --step $_hm_step
+  _hm_code=$1
 }
 
 # Leaves a command at the next prompt; with `accept`, enters it there too.
 function _hm_leave {
   print -rz -- "$1"
-  typeset -g _hm_accept=$2 _hm_banghist= _hm_comments=
+  typeset -g _hm_left=$2 _hm_accept=$3 _hm_banghist= _hm_comments=
   # The command is meant as it was shown, so a `!` in it is not history. zsh
   # looks at the option before the line editor starts, so it goes off now and
   # comes back once the line is up.
@@ -45,7 +73,7 @@ function _hm_leave {
   fi
   # And a `#` starts a comment, which it does not at a prompt by default:
   # `cd x # a; b` would run b. This one is read when the line is entered, so
-  # it stays until the prompt after.
+  # it stays until then.
   if [[ ! -o interactivecomments ]]; then
     _hm_comments=on
     setopt interactivecomments
@@ -57,13 +85,32 @@ function _hm_leave {
 function _hm_line_init {
   add-zle-hook-widget -d line-init _hm_line_init
   [[ -z $_hm_banghist ]] || setopt banghist
-  [[ -z $_hm_comments ]] || add-zsh-hook precmd _hm_comments_off
+  typeset -g _hm_ran= _hm_ran_step=
+  add-zsh-hook preexec _hm_entered
+  add-zsh-hook precmd _hm_done
   [[ -z $_hm_accept || -z $BUFFER ]] || zle .accept-line
 }
 
+# The line has been read and is about to run: what is in it is what counts,
+# and not what was left there.
+function _hm_entered {
+  _hm_comments_off
+  _hm_ran=${1:-$3} _hm_ran_step=$_hm_left
+}
+
+# It has ended, or the line was given up and nothing ran.
+function _hm_done {
+  local code=$?
+  add-zsh-hook -d preexec _hm_entered
+  add-zsh-hook -d precmd _hm_done
+  _hm_comments_off
+  [[ -z $_hm_ran || -z $_hm_ran_step ]] ||
+    HM_RAN=$_hm_ran HM_SESSION=$_hm_session command hm --exit $code --step $_hm_ran_step
+}
+
 function _hm_comments_off {
-  add-zsh-hook -d precmd _hm_comments_off
-  unsetopt interactivecomments
+  [[ -z $_hm_comments ]] || unsetopt interactivecomments
+  _hm_comments=
 }
 
 # A request is words, not patterns: `hm what is *.log` should not glob.

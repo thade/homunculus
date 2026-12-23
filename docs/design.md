@@ -9,7 +9,7 @@ history work, and a per-host knowledge store. Scope decisions should favour thos
 ## Flow
 
 ```
-request ─▶ context (host.md, practices.md, session) ─▶ model
+request ─▶ context (host.md, practices.md, session with -c) ─▶ model
         ◀─ safe lookups (optional, ≤5) ─┘
         ─▶ proposed command ─▶ availability + risk check ─▶ menu ─▶ run / prompt / refine
         ─▶ on failure: post-run menu (fix / prompt / dismiss)
@@ -52,9 +52,11 @@ $ hm -c "convert them all to mp4"
   [y] run  [r] refine  [?] explain  [p] preview  [c] copy  [Tab] to prompt  [q] quit
 ```
 
-Follow-ups build on the previous *command* when it was read-tier: "them" means "re-run that find and act on each result". This handles spaces in names and files that changed since. If the previous command wrote anything (a rename, a conversion), it is never re-run; the follow-up builds on the read-only prefix of the pipeline before the first write.
+Follow-ups build on the previous *command* when it was read-tier: "them" means "re-run that find and act on each result". This handles spaces in names and files that changed since. If the previous command wrote anything (a rename, a conversion), the model is told to build on the read-only part before the first write and not to run the write again unless asked to. If the proposal has the whole of that command in it all the same, the menu warns.
 
-Each step records the cwd it ran in. `hm -c` refuses to re-run a step from a different cwd and says so. A step whose command went to the prompt (Tab) records what the shell actually ran, taken from history after the fact; if that is unavailable the step is marked `unknown` and `hm -c` will not build on it.
+A step is kept once a command leaves the menu (run, Tab, copy), not for `q` or `-n` (`src/session.rs`). Each records the cwd it ran in, or for one entered at the prompt, such as a `cd`, the cwd after it. `hm -c` refuses to build on a step from a different cwd and says which. A step whose command went to the prompt (Tab) records the line the user entered there; if that names another program, was given up, or the command went to the clipboard, what ran is unknown and `hm -c` will not build on it. `hm -c` and `--fix` first say in a dim line which request they are about (`after: find all videos`).
+
+When a command fails, a menu offers `f` to ask the model for another, Tab to put the command at the prompt, and Enter to leave it (`remedy` in `src/ui/menu.rs`). The model gets the exit code and is told that the output was not kept, so it may propose a read-only command that shows the cause. `hm --fix` does the same later; `hm -c "it said …"` adds what the output was. There is no menu when the code is an answer rather than a failure (`grep` and `diff` 1, `find` 1 after a folder it could not read, `timeout` 124; `src/failure.rs`), after Ctrl-C, when stdout is not a terminal, or when the user has typed on, which stays for the shell. It is not shown for a command entered at the prompt either. The cost: BSD `find` says 1 for a flag it does not know as well, so that one takes `hm --fix`. A fix is a request of its own, so `--ro` has to be given again (`hm --ro --fix`).
 
 Loops over files always redirect stdin (`</dev/null`) so tools like ffmpeg cannot consume the list. This is a rule in the prompt, not left to the model.
 
@@ -64,7 +66,7 @@ The menu is an inline widget on `/dev/tty`, not a full-screen TUI: stdout stays 
 
 ## Shell integration
 
-`eval "$(hm --init zsh)"` defines an `hm` function (`src/hook.zsh`). The binary draws UI on `/dev/tty` and returns the decision on fd 3 (`src/hook.rs`): a line with the action, then the command. The function acts on it once the binary has exited, so job control, Ctrl-C and exit codes are the shell's own.
+`eval "$(hm --init zsh)"` defines an `hm` function (`src/hook.zsh`). The binary draws UI on `/dev/tty` and returns the decision on fd 3 (`src/hook.rs`): a line with the action and the step's id, then the command. The function acts on it once the binary has exited, so job control, Ctrl-C and exit codes are the shell's own.
 
 | action   | behaviour                                          | used for                          |
 |----------|----------------------------------------------------|-----------------------------------|
@@ -80,9 +82,9 @@ Nothing is captured. Piping stdout or stderr changes program behaviour (`ls` dro
 
 Editing happens in the shell's own line editor via `prompt`; there is no in-binary editor.
 
-With sessions (milestone 5), after `run` the function calls `hm --exit <code> --step <id>`; non-zero shows the post-run menu.
+After `run` the function calls `hm --exit <code> --step <id>`, which notes the code and shows the menu after a failure; a fix comes back on fd 3 like any decision, so the function loops. A command left at the prompt is reported from one-shot `preexec` and `precmd` hooks, with the line that was entered in `HM_RAN` (the environment, since other users can see arguments).
 
-Session identity is `$$` plus the tty name, computed by the function on each call and never exported, so tmux panes, subshells and `sudo -E` do not share a session.
+Session identity is `$$`, the tty name and a random number, set when the hook loads and never exported, so tmux panes, new shells and `sudo -E` do not share a session, and a new shell with an old process id does not find that one's. The binary gets it in `HM_SESSION`. A hook from before sessions does not send it: commands still run, and nothing is kept.
 
 Without the hook: binary runs commands as a subprocess (`bash -c`, or `sh -c` where bash is absent; terminal inherited, exit code passed through, signal deaths as 128+n, Ctrl-C left to the command), Tab and `[c]` copy to the clipboard (`pbcopy`, `wl-copy`, `xclip`, `xsel`), and a command that changes the shell carries a warning that it will not last.
 
@@ -127,7 +129,7 @@ The parser alone sees command names; destructiveness often hides in flags, argum
 
 ## Context bundle
 
-Every request sends a cheap, fixed bundle up front so the common cases need no lookups: cwd, a truncated `ls` of cwd, git branch and dirty state, free disk on cwd's filesystem, host.md, practices.md, and the session. Lookups are for the unusual cases. Built in `src/context.rs`; until host.md exists, the host line is OS, architecture and coreutils flavour, which is enough for the model to pick `stat -f` over `stat -c`.
+Every request sends a cheap, fixed bundle up front so the common cases need no lookups: cwd, a truncated `ls` of cwd, git branch and dirty state, free disk on cwd's filesystem, host.md and practices.md. The session goes along only with `-c` and `--fix`: any other request stands alone, and no more is sent than it takes. Lookups are for the unusual cases. Built in `src/context.rs`; until host.md exists, the host line is OS, architecture and coreutils flavour, which is enough for the model to pick `stat -f` over `stat -c`.
 
 The prompt runs from stable to volatile, because providers cache on its exact start: tool definitions, instructions, host, practices and installed tools, then cwd, listing, git, disk and session. Per-request rules (`--ro`, the follow-up marker) go in the user message, so there is one system prompt for every kind of request. Anthropic has no `cache_control` yet; llama-server reuses the shared start on its own, which on a Jetson is the difference between 3s and 10s of prompt processing once practices.md is large.
 
@@ -143,8 +145,8 @@ Model may call a `lookup` tool before proposing. Each lookup must parse as read-
   host.md          generated: OS, coreutils flavour (BSD/GNU), pkg manager,
                    init system, firewall, clipboard/open cmds
   practices.md     user-written rules ("use ufw", "media in /mnt/media")
-  sessions/        per-terminal state (keyed by $$ + tty)
-  history.jsonl    request, command, action, exit code
+  sessions/        per-terminal state (keyed by $$ + tty + a number)
+  history.jsonl    request, command, action, exit code (not built yet)
 ```
 
 host.md holds only slow-changing facts (no tool list), so it is rebuilt when the OS version changes or on `hm --refresh`.
@@ -175,7 +177,7 @@ Three wires (`src/provider/`):
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet. *Done, without alias expansion or resolving names on `$PATH`.*
 3. zsh hook: bash for ordinary commands, the prompt for ones that change the shell, prompt handoff, history. *Done; the cursor does not go to a placeholder yet.*
 4. host.md generation + practices.md + context bundle + tool probe (*done*) + redaction (*done*).
-5. Sessions + `hm -c` + post-run fix menu.
+5. Sessions + `hm -c` + post-run fix menu. *Done, without history.jsonl.*
 6. Safe lookups.
 7. write-local tier via path resolution, bash hook.
 

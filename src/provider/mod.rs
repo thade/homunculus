@@ -28,7 +28,7 @@ use conversation::Conversation;
 use http::{Http, HttpRequest};
 use json_reply::JsonReply;
 use openai::OpenAi;
-pub use prompt::refine;
+pub use prompt::{fix, refine};
 
 // ---------------------------------------------------------------------------
 // Wire: what differs between formats. The loop owns the policy (lookups,

@@ -28,6 +28,10 @@ pub trait Terminal {
     /// Throws away keys pressed but not yet read. The menu calls this so that
     /// only a key pressed with the proposal on screen can answer it.
     fn discard_input(&mut self) -> io::Result<()>;
+    /// Whether something has been typed that nothing has read. It stays there.
+    fn typed_ahead(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
     /// `None` on end of input.
     fn line(&mut self, prompt: &str) -> io::Result<Option<String>>;
     fn write(&mut self, s: &str) -> io::Result<()>;
@@ -681,6 +685,10 @@ fn hints(p: &Proposal, tier: Tier, st: Style, room: usize) -> Vec<String> {
         ("⇥", "prompt"),
         ("q", "quit"),
     ];
+    key_lines(&hints, st, room)
+}
+
+fn key_lines(hints: &[(&str, &str)], st: Style, room: usize) -> Vec<String> {
     let widths: Vec<usize> = hints.iter().map(|(k, l)| cols(k) + 1 + cols(l)).collect();
     pack(&widths, 2, room)
         .iter()
@@ -769,6 +777,61 @@ impl<'t> Thinking<'t> {
 impl Drop for Thinking<'_> {
     fn drop(&mut self) {
         self.hide();
+    }
+}
+
+/// What to do about a command that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remedy {
+    /// Ask the model for another command.
+    Fix,
+    /// Put the command at the prompt, to be changed there.
+    Prompt,
+    Nothing,
+}
+
+/// Says how a command failed and asks what to do. If the user has typed on
+/// already, that is the answer: they have moved on, and what they typed is
+/// for the shell.
+pub fn remedy(t: &mut dyn Terminal, how: &str) -> io::Result<Remedy> {
+    if t.typed_ahead()? {
+        return Ok(Remedy::Nothing);
+    }
+    let st = Style::new(t.colour());
+    let width = t.width();
+    let bar = bar(Tier::Privileged, st);
+    let room = width.saturating_sub(GUTTER).max(1);
+    let keys = [("f", "fix"), ("⇥", "prompt"), ("⏎", "dismiss")];
+    let hints = key_lines(&keys, st, room);
+    let mut s = fresh_line(st, width);
+    row(&mut s, st, &bar, &format!("✗ {how}"), room, &|t| {
+        st.tier(Tier::Privileged, t)
+    });
+    for hint in &hints {
+        s += &format!("{bar}{hint}\n");
+    }
+    t.write(&s)?;
+    let answer = loop {
+        match t.key()? {
+            Key::Char('f' | 'F') => break Remedy::Fix,
+            Key::Tab => break Remedy::Prompt,
+            Key::Enter | Key::Esc | Key::CtrlC | Key::Char('q' | 'Q') => break Remedy::Nothing,
+            _ => {}
+        }
+    };
+    if t.width() == width {
+        t.write(&st.erase(hints.len()))?;
+    }
+    Ok(answer)
+}
+
+/// Goes to a new line if the output before did not end with one: the spaces
+/// run over the edge then, and stay on the line otherwise.
+fn fresh_line(st: Style, width: usize) -> String {
+    if st.on {
+        format!("{}\r\x1b[K", " ".repeat(width.saturating_sub(1)))
+    } else {
+        String::new()
     }
 }
 
@@ -864,6 +927,7 @@ mod tests {
     use super::*;
 
     struct Scripted {
+        ahead: bool,
         keys: Vec<Key>,
         lines: Vec<Option<String>>,
         /// Rows the terminal has; the menu folds a taller command to it.
@@ -882,6 +946,7 @@ mod tests {
     impl Scripted {
         fn new(keys: &[Key], lines: &[Option<&str>]) -> Self {
             Self {
+                ahead: false,
                 keys: keys.iter().rev().copied().collect(),
                 lines: lines.iter().rev().map(|l| l.map(str::to_owned)).collect(),
                 height: 24,
@@ -903,6 +968,9 @@ mod tests {
                 .keys
                 .pop()
                 .expect("menu asked for more keys than scripted"))
+        }
+        fn typed_ahead(&mut self) -> io::Result<bool> {
+            Ok(self.ahead)
         }
         fn discard_input(&mut self) -> io::Result<()> {
             self.early.clear();
@@ -948,6 +1016,30 @@ mod tests {
     /// nothing is folded.
     fn plain(p: &Proposal, tier: Tier) -> String {
         render(p, &tier.into(), Style::new(false), 80, 200)
+    }
+
+    #[test]
+    fn a_failure_is_fixed_edited_or_left() {
+        for (keys, want) in [
+            (&[Key::Char('x'), Key::Char('f')][..], Remedy::Fix),
+            (&[Key::Tab], Remedy::Prompt),
+            (&[Key::Enter], Remedy::Nothing),
+            (&[Key::CtrlC], Remedy::Nothing),
+        ] {
+            let mut t = Scripted::new(keys, &[]);
+            assert_eq!(remedy(&mut t, "exit 1").unwrap(), want);
+            assert_eq!(t.out, " ▌ ✗ exit 1\n ▌ f fix  ⇥ prompt  ⏎ dismiss\n");
+        }
+        // Typed on: nothing is drawn, and no key is read.
+        let mut t = Scripted::new(&[], &[]);
+        t.ahead = true;
+        assert_eq!(remedy(&mut t, "exit 1").unwrap(), Remedy::Nothing);
+        assert_eq!(t.out, "");
+        // The keys go once one is pressed; how it failed stays.
+        let mut t = Scripted::new(&[Key::Enter], &[]);
+        t.colour = true;
+        remedy(&mut t, "exit 1").unwrap();
+        assert!(t.out.ends_with("\n\x1b[1A\x1b[J"), "{:?}", t.out);
     }
 
     #[test]

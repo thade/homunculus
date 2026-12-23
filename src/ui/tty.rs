@@ -4,6 +4,7 @@
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, poll, read};
@@ -97,6 +98,22 @@ impl Terminal for Tty {
             read()?;
         }
         Ok(())
+    }
+
+    /// Raw mode here too, for a half-typed line. Asks how much there is
+    /// rather than reading, so the shell still gets it.
+    fn typed_ahead(&mut self) -> io::Result<bool> {
+        let _raw = RawGuard::enter()?;
+        let mut waiting: libc::c_int = 0;
+        // SAFETY: FIONREAD writes one int, to the one it is given.
+        let r = unsafe {
+            libc::ioctl(
+                self.input.get_ref().as_raw_fd(),
+                libc::FIONREAD,
+                &mut waiting,
+            )
+        };
+        Ok(r == 0 && waiting > 0)
     }
 
     fn line(&mut self, prompt: &str) -> io::Result<Option<String>> {

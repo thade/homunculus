@@ -1,22 +1,25 @@
-use std::io::IsTerminal;
+use std::io::{self, IsTerminal};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 
-use homunculus::config::Confirm;
+use homunculus::config::{Config, Confirm};
 use homunculus::hook::{self, Action, Hook};
-use homunculus::model::{Context, Proposal, Request, Tier};
+use homunculus::model::{self, Context, Proposal, Request, Step, Tier};
 use homunculus::provider::{Event, Host, Provider};
 use homunculus::redact::{self, redact};
 use homunculus::risk::{self, Risk};
+use homunculus::session::{self, Session};
 use homunculus::ui::{
-    Outcome, Style, Terminal, Thinking, Tty, badge, body, menu, pasteable, prose, say,
+    Outcome, Remedy, Style, Terminal, Thinking, Tty, badge, body, menu, pasteable, prose, remedy,
+    say,
 };
-use homunculus::{config, context, provider, run};
+use homunculus::{config, context, failure, provider, run};
 
 #[derive(Parser)]
 #[command(name = "hm", version, about = "LLM-powered shell command assistant.")]
-#[command(group(ArgGroup::new("mode").args(["follow_up", "fix", "init", "refresh", "config"])))]
+#[command(group(ArgGroup::new("mode").args(["follow_up", "fix", "init", "refresh", "config", "exit"])))]
 struct Cli {
     // Everything from the first word on is the request, so `grep -n` stays in it
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -26,7 +29,7 @@ struct Cli {
     #[arg(short = 'c', long = "continue", requires = "request")]
     follow_up: bool,
 
-    /// Retry the last failed command
+    /// Get another command for the last one, which failed
     #[arg(long, conflicts_with = "request")]
     fix: bool,
 
@@ -41,6 +44,20 @@ struct Cli {
     /// Print the settings in use, without the API key
     #[arg(long, conflicts_with = "request")]
     config: bool,
+
+    /// How a command that the shell hook was given has ended
+    #[arg(
+        long,
+        value_name = "CODE",
+        hide = true,
+        requires = "step",
+        conflicts_with = "request"
+    )]
+    exit: Option<i32>,
+
+    /// The step it was
+    #[arg(long, value_name = "ID", hide = true, requires = "exit")]
+    step: Option<String>,
 
     /// Print the command only, no menu (for scripts and non-tty use)
     #[arg(short = 'n', long)]
@@ -198,9 +215,6 @@ fn main_inner() -> anyhow::Result<ExitCode> {
             .exit();
     }
 
-    if cli.fix {
-        anyhow::bail!("--fix is not implemented yet");
-    }
     match cli.init {
         Some(Shell::Zsh) => {
             print!("{}", hook::ZSH);
@@ -216,120 +230,390 @@ fn main_inner() -> anyhow::Result<ExitCode> {
         print!("{}", config::show(&config::load()?)?);
         return Ok(ExitCode::SUCCESS);
     }
-    if cli.request.is_empty() {
+    if cli.request.is_empty() && !cli.fix && cli.exit.is_none() {
         Cli::command().print_help()?;
         return Ok(ExitCode::SUCCESS);
     }
 
+    let mut hm = Hm::new(config::load()?, cli.print_only)?;
+    hm.time_from = cli.time_to_input.then_some(started);
+
+    if let (Some(code), Some(step)) = (cli.exit, &cli.step) {
+        return hm.ended(step, code);
+    }
+    if cli.fix {
+        return hm.fix(cli.ro);
+    }
+    let text = cli.request.join(" ");
     let req = Request {
-        text: cli.request.join(" "),
+        text: text.clone(),
         follow_up: cli.follow_up,
         read_only: cli.ro,
     };
-    let cfg = config::load()?;
-    let ctx = context::build()?;
-    // -n, or no terminal: print the command and stop.
-    let mut tty = if cli.print_only { None } else { Tty::open() };
-    // Test hook: HM_FAKE_PROPOSAL holds a Proposal as JSON, so the menu can be
-    // driven on a pty (tests/pty.sh) without a model or a key.
-    let (provider, mut proposal) = match std::env::var("HM_FAKE_PROPOSAL") {
-        Ok(json) => {
-            drop(tty.as_mut().map(|t| Thinking::new(t)));
-            (None, with_gaps(serde_json::from_str(&json)?))
-        }
-        Err(_) => {
-            let p = provider::from_config(&cfg.provider)?;
-            let proposal = propose(&*p, &req, &ctx, tty.as_mut())?;
-            (Some(p), proposal)
-        }
+    let after = if cli.follow_up {
+        let last = hm.last()?;
+        hm.about("after", &last.request)?;
+        Some(last)
+    } else {
+        None
     };
+    hm.ask(Ask {
+        req,
+        name: text,
+        after,
+    })
+}
 
-    let mut risk = capped(&req, &proposal)?;
+/// A request on its way to a command.
+struct Ask {
+    req: Request,
+    /// What the user asked for, in their words: a step is known by it.
+    name: String,
+    /// The step it builds on. The model is told of the steps only then: any
+    /// other request stands alone, and no more is sent than it takes.
+    after: Option<Step>,
+}
 
-    if cli.time_to_input {
-        eprintln!("hm: {:.2}s to input", started.elapsed().as_secs_f64());
+/// What came of a request.
+enum End {
+    /// Nothing more to do here.
+    Done(ExitCode),
+    /// It ran, without a hook, and this is the step and the exit code.
+    Ran(Option<Step>, i32),
+}
+
+struct Hm {
+    cfg: Config,
+    /// `None` with `-n`, or when there is none to open.
+    tty: Option<Tty>,
+    st: Style,
+    print_only: bool,
+    hook: Option<Hook>,
+    cwd: PathBuf,
+    /// `None` if this shell cannot be told from another.
+    session: Option<Session>,
+    time_from: Option<std::time::Instant>,
+}
+
+impl Hm {
+    fn new(cfg: Config, print_only: bool) -> anyhow::Result<Self> {
+        let tty = if print_only { None } else { Tty::open() };
+        let hook = Hook::from_env();
+        let hooked = hook.is_some();
+        let session = session::id_from_env(hooked)
+            .zip(config::dir().ok())
+            .map(|(id, dir)| Session::load(&dir.join("sessions"), &id, cfg.session_steps));
+        Ok(Self {
+            st: Style::new(tty.as_ref().is_some_and(|t| t.colour())),
+            cfg,
+            tty,
+            print_only,
+            hook,
+            cwd: std::env::current_dir().unwrap_or_default(),
+            session,
+            time_from: None,
+        })
     }
-    let Some(mut tty) = tty else {
+
+    /// The step to build on.
+    fn last(&self) -> anyhow::Result<Step> {
+        match &self.session {
+            None => anyhow::bail!(
+                "hm cannot tell what ran in this terminal; \
+                 if the shell was open before hm was updated, open a new one"
+            ),
+            Some(s) => s.last(&self.cwd).cloned().map_err(anyhow::Error::msg),
+        }
+    }
+
+    /// Says which step a request is about, in a line: it may not be the one
+    /// the user has in mind.
+    fn about(&mut self, what: &str, step: &str) -> io::Result<()> {
+        const MOST: usize = 60;
+        let Some(tty) = &mut self.tty else {
+            return Ok(());
+        };
+        let mut step = prose(step);
+        if step.chars().count() > MOST {
+            step = step.chars().take(MOST).chain(['…']).collect();
+        }
+        say(tty, self.st, &format!("{what}: {step}"))
+    }
+
+    /// Keeps a step, and returns its id. Failing that the command still
+    /// runs: only a follow-up needs it.
+    fn keep(
+        &mut self,
+        ask: &Ask,
+        cmd: &str,
+        executed: Option<&str>,
+        action: model::Action,
+    ) -> Option<String> {
+        let session = self.session.as_mut()?;
+        match session.add(&ask.name, cmd, executed, action, &self.cwd) {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!("hm: -c will not know of this command: {e}");
+                None
+            }
+        }
+    }
+
+    /// `hm --exit`: a command that the hook was given has ended.
+    fn ended(mut self, id: &str, code: i32) -> anyhow::Result<ExitCode> {
+        let ran = std::env::var("HM_RAN").ok();
+        let Some(session) = &mut self.session else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        let step = session.finish(id, code, ran.as_deref(), &self.cwd)?;
+        // One that was entered at the prompt is the user's own to mend.
+        if ran.is_some() {
+            return Ok(ExitCode::SUCCESS);
+        }
+        let Some(step) = step else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        match self.after_failure(&step, code)? {
+            Some(ask) => self.ask(ask),
+            None => Ok(ExitCode::SUCCESS),
+        }
+    }
+
+    /// `hm --fix`.
+    fn fix(mut self, read_only: bool) -> anyhow::Result<ExitCode> {
+        let step = self.last()?;
+        match step.exit_code {
+            None => anyhow::bail!(
+                "the last command was stopped, or is still running: {}",
+                prose(&step.request)
+            ),
+            Some(0) => anyhow::bail!("the last command did not fail: {}", prose(&step.request)),
+            Some(code) => {
+                let how = format!("{} ({})", step.request, failure::describe(code));
+                self.about("fixing", &how)?;
+            }
+        }
+        self.ask(fixed(step, read_only))
+    }
+
+    /// Asks what to do about a command that failed. Returns the request for
+    /// a fix if that is the answer.
+    fn after_failure(&mut self, step: &Step, code: i32) -> anyhow::Result<Option<Ask>> {
+        let cmd = step.executed.as_deref().unwrap_or(&step.command);
+        // In a pipe or a script there may be nobody to ask, and in a pager's
+        // terminal there is no room to.
+        if !failure::worth_asking(cmd, code) || !io::stdout().is_terminal() {
+            return Ok(None);
+        }
+        let Some(tty) = &mut self.tty else {
+            return Ok(None);
+        };
+        match remedy(tty, &failure::describe(code))? {
+            Remedy::Fix => Ok(Some(fixed(step.clone(), false))),
+            Remedy::Prompt => {
+                let ask = Ask {
+                    req: Request {
+                        text: step.request.clone(),
+                        follow_up: false,
+                        read_only: false,
+                    },
+                    name: step.request.clone(),
+                    after: None,
+                };
+                self.leave_at_prompt(&ask, cmd)?;
+                Ok(None)
+            }
+            Remedy::Nothing => Ok(None),
+        }
+    }
+
+    /// Asks, and carries out what the user decides. Without a hook the
+    /// command runs here, so a fix for it is asked for here too.
+    fn ask(mut self, mut ask: Ask) -> anyhow::Result<ExitCode> {
+        loop {
+            match self.once(&ask)? {
+                End::Done(code) => return Ok(code),
+                End::Ran(step, code) => {
+                    if let Some(step) = step
+                        && let Some(fix) = self.after_failure(&step, code)?
+                    {
+                        ask = fix;
+                        continue;
+                    }
+                    return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
+                }
+            }
+        }
+    }
+
+    fn once(&mut self, ask: &Ask) -> anyhow::Result<End> {
+        let req = &ask.req;
+        let mut ctx = context::build()?;
+        if let (Some(_), Some(session)) = (&ask.after, &self.session) {
+            ctx.session.clone_from(&session.steps);
+        }
+        // Test hook: HM_FAKE_PROPOSAL holds a Proposal as JSON, so the menu can be
+        // driven on a pty (tests/pty.sh) without a model or a key.
+        let (provider, mut proposal) = match std::env::var("HM_FAKE_PROPOSAL") {
+            Ok(json) => {
+                drop(self.tty.as_mut().map(|t| Thinking::new(t)));
+                (None, with_gaps(serde_json::from_str(&json)?))
+            }
+            Err(_) => {
+                let p = provider::from_config(&self.cfg.provider)?;
+                let proposal = propose(&*p, req, &ctx, self.tty.as_mut())?;
+                (Some(p), proposal)
+            }
+        };
+        let mut risk = capped(req, &proposal)?;
+        warn_of_repeat(&mut proposal, ask);
+
+        if let Some(started) = self.time_from.take() {
+            eprintln!("hm: {:.2}s to input", started.elapsed().as_secs_f64());
+        }
+        let hooked = self.hook.is_some();
+        loop {
+            let Some(tty) = &mut self.tty else {
+                self.print(&proposal, &risk);
+                return Ok(End::Done(ExitCode::SUCCESS));
+            };
+            if !hooked && hook::changes_shell(&proposal.command) {
+                proposal.warnings.push(NO_HOOK.into());
+            }
+            let outcome = if self.cfg.confirm == Confirm::Prompt {
+                // No keys to press, but the proposal is shown the same way.
+                tty.write(&body(&proposal, &risk, self.st, tty.width(), tty.height()))?;
+                Outcome::Prompt(proposal.command.clone())
+            } else {
+                menu(tty, &proposal, &risk)?
+            };
+
+            match outcome {
+                Outcome::Run(cmd) => return self.run(ask, &cmd),
+                Outcome::Prompt(cmd) => {
+                    self.leave_at_prompt(ask, &cmd)?;
+                    return Ok(End::Done(ExitCode::SUCCESS));
+                }
+                Outcome::Copy(cmd) => {
+                    self.copy(ask, &cmd)?;
+                    return Ok(End::Done(ExitCode::SUCCESS));
+                }
+                Outcome::Refine(change) => {
+                    let Some(provider) = &provider else {
+                        anyhow::bail!("refine needs a model; unset HM_FAKE_PROPOSAL");
+                    };
+                    let again = provider::refine(req, &proposal.command, &change);
+                    proposal = propose(&**provider, &again, &ctx, Some(tty))?;
+                    risk = capped(req, &proposal)?;
+                    warn_of_repeat(&mut proposal, ask);
+                }
+                Outcome::Quit => return Ok(End::Done(ExitCode::SUCCESS)),
+            }
+        }
+    }
+
+    fn run(&mut self, ask: &Ask, cmd: &str) -> anyhow::Result<End> {
+        let action = Action::to_run(cmd);
+        let hook = self.hook.take();
+        let hooked = hook.is_some();
+        // What is entered at the prompt is known once it has been: the hook
+        // reports it.
+        let at_prompt = hooked && action == Action::Shell;
+        let executed = (!at_prompt).then_some(cmd);
+        let id = self.keep(ask, cmd, executed, model::Action::Run);
+        if let Some(hook) = hook {
+            hook.send(action, id.as_deref(), cmd)?;
+        }
+        // The others show up at the prompt at once.
+        if !at_prompt && let Some(tty) = &mut self.tty {
+            say(tty, self.st, RUNNING)?;
+        }
+        if hooked {
+            return Ok(End::Done(ExitCode::SUCCESS));
+        }
+        let code = run::run(cmd)?;
+        let step = match (&mut self.session, id) {
+            (Some(session), Some(id)) => session.finish(&id, code, None, &self.cwd)?,
+            _ => None,
+        };
+        Ok(End::Ran(step, code))
+    }
+
+    /// At the prompt with a hook, else on the clipboard. Either way the user
+    /// may change it, so what ran is not known yet.
+    fn leave_at_prompt(&mut self, ask: &Ask, cmd: &str) -> anyhow::Result<()> {
+        let Some(hook) = self.hook.take() else {
+            return self.copy(ask, cmd);
+        };
+        let id = self.keep(ask, cmd, None, model::Action::Prompt);
+        hook.send(Action::Prompt, id.as_deref(), cmd)?;
+        Ok(())
+    }
+
+    fn copy(&mut self, ask: &Ask, cmd: &str) -> anyhow::Result<()> {
+        self.keep(ask, cmd, None, model::Action::Prompt);
+        let Some(tty) = &mut self.tty else {
+            return Ok(());
+        };
+        match run::copy(cmd) {
+            Ok(tool) => {
+                let said = format!("copied to the clipboard with {tool}; paste to run");
+                say(tty, self.st, &said)?;
+            }
+            Err(e) => {
+                if print_command(cmd) {
+                    say(tty, self.st, NOT_EXACT)?;
+                }
+                say(tty, self.st, &e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `-n`, or no terminal: the command on stdout.
+    fn print(&self, proposal: &Proposal, risk: &Risk) {
         if print_command(&proposal.command) {
             eprintln!("hm: {NOT_EXACT}");
         }
         // No terminal to show the menu on, but a person may be reading stderr:
         // the warnings and the gaps go there, folded and escaped as the menu
         // would show them.
-        if !cli.print_only {
-            if risk.tier != Tier::Read {
-                eprintln!("  {}", badge(&risk, None));
-            }
-            for w in &proposal.warnings {
-                eprintln!("  ⚠ {}", prose(w));
-            }
-            if !proposal.placeholders.is_empty() {
-                eprintln!("  fill in: {}", prose(&proposal.placeholders.join(", ")));
-            }
+        if self.print_only {
+            return;
         }
-        return Ok(ExitCode::SUCCESS);
-    };
+        if risk.tier != Tier::Read {
+            eprintln!("  {}", badge(risk, None));
+        }
+        for w in &proposal.warnings {
+            eprintln!("  ⚠ {}", prose(w));
+        }
+        if !proposal.placeholders.is_empty() {
+            eprintln!("  fill in: {}", prose(&proposal.placeholders.join(", ")));
+        }
+    }
+}
 
-    let st = Style::new(tty.colour());
-    let hook = Hook::from_env();
-    loop {
-        if hook.is_none() && hook::changes_shell(&proposal.command) {
-            proposal.warnings.push(NO_HOOK.into());
-        }
-        let outcome = if cfg.confirm == Confirm::Prompt {
-            // No keys to press, but the proposal is shown the same way.
-            tty.write(&body(&proposal, &risk, st, tty.width(), tty.height()))?;
-            Outcome::Prompt(proposal.command.clone())
-        } else {
-            menu(&mut tty, &proposal, &risk)?
-        };
+/// The request for a command in place of one that failed.
+fn fixed(step: Step, read_only: bool) -> Ask {
+    Ask {
+        req: provider::fix(&step, read_only),
+        name: step.request.clone(),
+        after: Some(step),
+    }
+}
 
-        match outcome {
-            Outcome::Run(cmd) => {
-                if let Some(hook) = hook {
-                    let action = Action::to_run(&cmd);
-                    hook.send(action, &cmd)?;
-                    // The others show up at the prompt at once.
-                    if action == Action::Run {
-                        say(&mut tty, st, RUNNING)?;
-                    }
-                    return Ok(ExitCode::SUCCESS);
-                }
-                say(&mut tty, st, RUNNING)?;
-                let code = run::run(&cmd)?;
-                return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
-            }
-            Outcome::Prompt(cmd) if hook.is_some() => {
-                if let Some(hook) = hook {
-                    hook.send(Action::Prompt, &cmd)?;
-                }
-                return Ok(ExitCode::SUCCESS);
-            }
-            Outcome::Prompt(cmd) | Outcome::Copy(cmd) => {
-                match run::copy(&cmd) {
-                    Ok(tool) => {
-                        let said = format!("copied to the clipboard with {tool}; paste to run");
-                        say(&mut tty, st, &said)?;
-                    }
-                    Err(e) => {
-                        if print_command(&cmd) {
-                            say(&mut tty, st, NOT_EXACT)?;
-                        }
-                        say(&mut tty, st, &e.to_string())?;
-                    }
-                }
-                return Ok(ExitCode::SUCCESS);
-            }
-            Outcome::Refine(change) => {
-                let Some(provider) = &provider else {
-                    anyhow::bail!("refine needs a model; unset HM_FAKE_PROPOSAL");
-                };
-                let again = provider::refine(&req, &proposal.command, &change);
-                proposal = propose(&**provider, &again, &ctx, Some(&mut tty))?;
-                risk = capped(&req, &proposal)?;
-            }
-            Outcome::Quit => return Ok(ExitCode::SUCCESS),
-        }
+/// The model is told not to run the last command again if that changed
+/// something, or failed. If it does, the user should know.
+fn warn_of_repeat(p: &mut Proposal, ask: &Ask) {
+    let Some(last) = &ask.after else { return };
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let ran = words(last.executed.as_deref().unwrap_or(&last.command));
+    let new = words(&p.command);
+    if new == ran && last.exit_code.is_some_and(|c| c != 0) {
+        p.warnings.push("this is the command that failed".into());
+    } else if last.tier != Tier::Read && new.contains(&ran) {
+        p.warnings
+            .push("this runs the last command again, and that one changes something".into());
     }
 }
 
@@ -374,5 +658,37 @@ mod tests {
         assert!(parse(&["--refresh"]).unwrap().refresh);
         assert!(parse(&["--config"]).unwrap().config);
         assert!(parse(&["--config", "x"]).is_err());
+        assert!(parse(&["--exit", "1"]).is_err());
+        assert!(parse(&["--step", "a"]).is_err());
+        let cli = parse(&["--exit", "1", "--step", "a"]).unwrap();
+        assert_eq!((cli.exit, cli.step.as_deref()), (Some(1), Some("a")));
+        assert!(parse(&["--exit", "1", "--step", "a", "x"]).is_err());
+    }
+
+    #[test]
+    fn a_command_run_twice_is_pointed_out() {
+        let warned = |tier, code, ran: &str, new: &str| {
+            let step = Step {
+                id: String::new(),
+                request: "x".into(),
+                command: ran.into(),
+                executed: Some(ran.into()),
+                cwd: PathBuf::new(),
+                tier,
+                action: model::Action::Run,
+                exit_code: code,
+                at: String::new(),
+            };
+            let mut p: Proposal =
+                serde_json::from_value(serde_json::json!({"command": new, "explanation": ""}))
+                    .unwrap();
+            warn_of_repeat(&mut p, &fixed(step, false));
+            p.warnings.pop().unwrap_or_default()
+        };
+        let write = Tier::WriteWide;
+        assert!(warned(write, Some(0), "rm  a", "ls; rm a").contains("again"));
+        assert!(warned(Tier::Read, Some(1), "ls x", "ls x").contains("failed"));
+        assert_eq!(warned(Tier::Read, Some(0), "ls", "ls | wc -l"), "");
+        assert_eq!(warned(write, Some(1), "rm a", "rm -f b"), "");
     }
 }

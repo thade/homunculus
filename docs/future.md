@@ -21,9 +21,8 @@ Postponed on purpose. Nothing here changes the data model or the hook; each is a
 - fish. The hook evals bash syntax in the user's shell, and fish cannot (`for … do … done`, `$(…)`, `${f%.*}`, `2>&1`). Running through `bash -c` loses `cd`, `export` and history; asking the model for fish syntax defeats the bash parser. Dropped until there is a plan.
 
 - bash `prompt` needs `bind -x`; setting `READLINE_LINE` from a plain function does nothing.
-- Exit-code table so `grep` 1, `diff` 1, `find` 1 after permission denied, `timeout` 124 and SIGINT 130 do not open the fix menu.
 - Termios drop guard and SIGINT handler so Ctrl-C during the provider call does not leave the tty raw.
-- Prune old session files.
+- history.jsonl: nothing reads it yet, and it keeps what the user asked forever.
 
 ## Providers
 
