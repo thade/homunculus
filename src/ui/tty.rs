@@ -64,6 +64,9 @@ fn decode(ev: KeyEvent) -> Key {
     let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
     match ev.code {
         KeyCode::Char('c') | KeyCode::Char('d') if ctrl => Key::CtrlC,
+        // Enter pressed just before raw mode came on: the terminal has made
+        // a line feed of it, which is also what Ctrl-J sends.
+        KeyCode::Char('j') if ev.modifiers == KeyModifiers::CONTROL => Key::Enter,
         _ if !(ev.modifiers - KeyModifiers::SHIFT).is_empty() => Key::Other,
         KeyCode::Char(c) => Key::Char(c),
         KeyCode::Enter => Key::Enter,
@@ -150,6 +153,11 @@ mod tests {
             assert_eq!(key(y, mods), Key::Other, "{mods:?}");
             assert_eq!(key(KeyCode::Enter, mods), Key::Other, "{mods:?}");
         }
+        assert_eq!(
+            key(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            Key::Enter,
+            "a line feed"
+        );
         for c in ['c', 'd'] {
             assert_eq!(key(KeyCode::Char(c), KeyModifiers::CONTROL), Key::CtrlC);
         }
