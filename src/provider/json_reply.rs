@@ -7,7 +7,11 @@ use serde_json::{Value, json};
 use crate::provider::openai::{Endpoint, message};
 use crate::provider::{Call, Config, Error, HttpRequest, Message, ToolResult, Turn, Wire, prompt};
 
+/// With nothing to look up there is only the answer to describe.
 const PROTOCOL: &str = "Reply with a single JSON object and nothing else. \
+     To answer: {\"command\": ..., \"explanation\": ..., \"warnings\": [...], \"placeholders\": [...]}.";
+
+const PROTOCOL_WITH_LOOKUP: &str = "Reply with a single JSON object and nothing else. \
      To answer: {\"command\": ..., \"explanation\": ..., \"warnings\": [...], \"placeholders\": [...]}. \
      Before that you may check what is installed by replying with only \
      {\"lookup\": \"<read-only command>\"} and waiting for its output; prefer not to.";
@@ -25,15 +29,20 @@ impl JsonReply {
 }
 
 impl Wire for JsonReply {
-    fn protocol(&self) -> &'static str {
-        PROTOCOL
+    fn protocol(&self, lookups: bool) -> &'static str {
+        if lookups {
+            PROTOCOL_WITH_LOOKUP
+        } else {
+            PROTOCOL
+        }
     }
 
     fn nudge(&self) -> &'static str {
         "That was not a JSON object. Reply with only the JSON object."
     }
 
-    fn request(&self, system: &str, history: &[Message]) -> HttpRequest {
+    /// Nothing in the body describes a lookup; the prompt alone does.
+    fn request(&self, system: &str, history: &[Message], _lookups: bool) -> HttpRequest {
         self.endpoint.request(system, history, None)
     }
 
@@ -161,7 +170,15 @@ mod tests {
         let system = body["messages"][0]["content"].as_str().unwrap();
         assert!(!system.contains("`propose`"), "{system}");
         // Among the stable parts, so a server can reuse them.
-        assert!(system.find(PROTOCOL).unwrap() < system.find("# Host").unwrap());
+        assert!(system.find(PROTOCOL_WITH_LOOKUP).unwrap() < system.find("# Host").unwrap());
+    }
+
+    #[test]
+    fn the_prompt_describes_lookups_only_when_offered() {
+        assert!(wire().protocol(true).contains("lookup"));
+        assert!(!wire().protocol(false).contains("lookup"));
+        // Both describe the answer in the same words.
+        assert!(PROTOCOL_WITH_LOOKUP.starts_with(PROTOCOL));
     }
 
     #[test]

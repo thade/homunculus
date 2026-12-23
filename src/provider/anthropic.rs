@@ -34,32 +34,41 @@ impl Anthropic {
         }
     }
 
-    fn tools() -> Value {
-        json!([
-            {"name": prompt::LOOKUP, "description": "Run a read-only command and get its output.",
-             "input_schema": prompt::lookup_schema(), "strict": true},
-            {"name": prompt::PROPOSE, "description": "Give the final shell command.",
-             "input_schema": prompt::propose_schema(), "strict": true}
-        ])
+    fn tools(lookups: bool) -> Value {
+        let lookup = json!({"name": prompt::LOOKUP,
+            "description": "Run a read-only command and get its output.",
+            "input_schema": prompt::lookup_schema(), "strict": true});
+        let propose = json!({"name": prompt::PROPOSE,
+            "description": "Give the final shell command.",
+            "input_schema": prompt::propose_schema(), "strict": true});
+        if lookups {
+            json!([lookup, propose])
+        } else {
+            json!([propose])
+        }
     }
 }
 
 impl Wire for Anthropic {
-    fn protocol(&self) -> &'static str {
-        prompt::TOOLS
+    fn protocol(&self, lookups: bool) -> &'static str {
+        if lookups {
+            prompt::TOOLS_WITH_LOOKUP
+        } else {
+            prompt::TOOLS
+        }
     }
 
     fn nudge(&self) -> &'static str {
         prompt::TOOLS_NUDGE
     }
 
-    fn request(&self, system: &str, history: &[Message]) -> HttpRequest {
+    fn request(&self, system: &str, history: &[Message], lookups: bool) -> HttpRequest {
         let mut body = json!({
             "model": self.model,
             "max_tokens": MAX_TOKENS,
             "system": system,
             "output_config": {"effort": self.effort},
-            "tools": Self::tools(),
+            "tools": Self::tools(lookups),
             "messages": history,
         });
         merge_extra(&mut body, &self.extra);
@@ -230,8 +239,19 @@ mod tests {
     }
 
     #[test]
+    fn the_lookup_tool_is_there_only_when_offered() {
+        let names = |lookups| {
+            let tools = wire().request("s", &[], lookups).body["tools"].take();
+            let tools = tools.as_array().unwrap().clone();
+            tools.iter().map(|t| t["name"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(true), [prompt::LOOKUP, prompt::PROPOSE]);
+        assert_eq!(names(false), [prompt::PROPOSE]);
+    }
+
+    #[test]
     fn key_and_version_go_in_the_headers() {
-        let r = wire().request("s", &[]);
+        let r = wire().request("s", &[], false);
         assert_eq!(r.url, URL);
         assert!(r.headers.contains(&("x-api-key".into(), "test".into())));
         assert!(

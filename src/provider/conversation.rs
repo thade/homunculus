@@ -30,8 +30,13 @@ impl Conversation {
         }
     }
 
+    fn offers_lookups(&self, host: &dyn Host) -> bool {
+        self.max_lookups > 0 && host.can_lookup()
+    }
+
     /// Runs one call that did not end the conversation. `Ok` is what a lookup
     /// gave, failed or not; `Err` is a mistake by the model, worth a strike.
+    /// A lookup that was never on offer is an unknown tool like any other.
     fn run(
         &self,
         call: &Call,
@@ -40,7 +45,7 @@ impl Conversation {
     ) -> Result<Result<String, String>, Error> {
         let input = || call.input.as_ref().map_err(|e| Error::Parse(e.clone()));
         match call.name.as_str() {
-            prompt::LOOKUP => {
+            prompt::LOOKUP if self.offers_lookups(host) => {
                 let command = prompt::lookup_arg(input()?)?;
                 if *lookups >= self.max_lookups {
                     return Err(Error::TooManyLookups(self.max_lookups));
@@ -83,14 +88,15 @@ impl Provider for Conversation {
         ctx: &Context,
         host: &mut dyn Host,
     ) -> Result<Proposal, Error> {
-        let system = prompt::system(ctx, self.wire.protocol());
+        let offer = self.offers_lookups(host);
+        let system = prompt::system(ctx, self.wire.protocol(offer), offer);
         let mut history = vec![self.wire.user(&prompt::user(req))];
         let mut lookups = 0;
         let mut strikes = 0;
         let mut nudged = false;
 
         loop {
-            let request = self.wire.request(&system, &history);
+            let request = self.wire.request(&system, &history, offer);
             let reply = self.caller.call(host, &request)?;
             let (assistant, calls) = match self.wire.decode(&reply)? {
                 Turn::Calls { assistant, calls } => (assistant, calls),
@@ -157,19 +163,23 @@ mod tests {
     struct MockWire;
 
     impl Wire for MockWire {
-        fn protocol(&self) -> &'static str {
-            "PROTOCOL"
+        fn protocol(&self, lookups: bool) -> &'static str {
+            if lookups {
+                "PROTOCOL+LOOKUP"
+            } else {
+                "PROTOCOL"
+            }
         }
 
         fn nudge(&self) -> &'static str {
             "NUDGE"
         }
 
-        fn request(&self, system: &str, history: &[Message]) -> HttpRequest {
+        fn request(&self, system: &str, history: &[Message], lookups: bool) -> HttpRequest {
             HttpRequest {
                 url: "mock://wire".into(),
                 headers: vec![],
-                body: json!({"system": system, "messages": history}),
+                body: json!({"system": system, "messages": history, "lookups": lookups}),
             }
         }
 
@@ -286,6 +296,44 @@ mod tests {
             sent[0]["messages"],
             json!([{"role": "user", "content": "list mp3s"}])
         );
+    }
+
+    #[test]
+    fn lookups_are_offered_only_when_the_host_and_the_limit_allow() {
+        let offered = |max_lookups, no_lookups| {
+            let (fake, sent) = Fake::ok_recording(&[calls(&[propose("a")])]);
+            let cfg = Config {
+                max_lookups,
+                ..Config::default()
+            };
+            let mut host = RecordingHost {
+                no_lookups,
+                ..Default::default()
+            };
+            let (r, c) = req();
+            Conversation::new(&cfg, Box::new(MockWire), fake)
+                .propose(&r, &c, &mut host)
+                .unwrap();
+            let sent = sent.borrow();
+            let told = sent[0]["system"].as_str().unwrap().contains("+LOOKUP");
+            assert_eq!(sent[0]["lookups"], told, "prompt and tools agree");
+            told
+        };
+        assert!(offered(5, false));
+        assert!(!offered(5, true));
+        assert!(!offered(0, false));
+    }
+
+    #[test]
+    fn a_lookup_that_was_not_offered_is_a_mistake_and_not_run() {
+        let mut host = RecordingHost {
+            no_lookups: true,
+            ..Default::default()
+        };
+        let (out, sent) = play(&[calls(&[lookup("a")]), calls(&[propose("b")])], &mut host);
+        assert!(out.is_ok());
+        assert!(host.lookups.is_empty());
+        assert_eq!(sent[1]["messages"][2]["content"], "unknown tool");
     }
 
     #[test]

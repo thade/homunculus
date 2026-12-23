@@ -75,14 +75,15 @@ pub(crate) struct ToolResult {
 /// A wire format: Anthropic Messages, OpenAI chat completions, or the plain
 /// JSON reply protocol. Stateless; everything it needs is set at construction.
 pub(crate) trait Wire {
-    /// How the model is to look things up and answer, for the system prompt.
-    fn protocol(&self) -> &'static str;
+    /// How the model is to answer, and to look things up first if `lookups`
+    /// are on offer, for the system prompt.
+    fn protocol(&self, lookups: bool) -> &'static str;
 
     /// Sent once when the model ends a turn without looking up or answering.
     fn nudge(&self) -> &'static str;
 
     /// The request for the next turn, `extra` already merged into the body.
-    fn request(&self, system: &str, history: &[Message]) -> HttpRequest;
+    fn request(&self, system: &str, history: &[Message], lookups: bool) -> HttpRequest;
 
     /// Read the model's turn out of a reply body.
     fn decode(&self, reply: &Value) -> Result<Turn, Error>;
@@ -98,6 +99,11 @@ pub(crate) trait Wire {
 
 /// What the binary gives the provider for the duration of one request.
 pub trait Host {
+    /// Whether lookups can be run at all. If not, the model never hears of
+    /// them: offered and then refused, they cost a round trip and leave it
+    /// doubting what is installed.
+    fn can_lookup(&self) -> bool;
+
     /// Run one safe lookup on behalf of the model. The binary checks the
     /// allowlist and tier; an `Err` is fed back to the model as a failed tool
     /// result rather than aborting the request.
@@ -183,6 +189,7 @@ pub struct Config {
     /// OpenAI-compatible only: use the plain JSON reply protocol instead of
     /// native tool calling, for models that do it badly.
     pub json_fallback: bool,
+    /// 0 turns lookups off: the model is not told of them.
     pub max_lookups: usize,
     /// Per-request HTTP timeout.
     pub timeout_s: u64,
@@ -325,6 +332,7 @@ pub(crate) mod testing {
         pub lookups: Vec<String>,
         pub events: Vec<Event>,
         pub lookup_result: Result<String, String>,
+        pub no_lookups: bool,
     }
 
     impl Default for RecordingHost {
@@ -333,11 +341,15 @@ pub(crate) mod testing {
                 lookups: vec![],
                 events: vec![],
                 lookup_result: Ok(String::new()),
+                no_lookups: false,
             }
         }
     }
 
     impl Host for RecordingHost {
+        fn can_lookup(&self) -> bool {
+            !self.no_lookups
+        }
         fn lookup(&mut self, command: &str) -> Result<String, String> {
             self.lookups.push(command.to_owned());
             self.lookup_result.clone()

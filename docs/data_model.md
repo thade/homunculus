@@ -26,7 +26,7 @@ model = "claude-haiku-5-5"
 effort = "low"                  # low | medium | high; anthropic default low, openai: sent as reasoning_effort only if set
 base_url = "https://api.openai.com/v1"   # openai only; Ollama: http://localhost:11434/v1
 json_fallback = false           # openai only: plain JSON replies instead of tool calls
-max_lookups = 5
+max_lookups = 5                 # 0 turns lookups off
 timeout_s = 60                  # per HTTP request
 max_retries = 2                 # on 429 / 5xx
 

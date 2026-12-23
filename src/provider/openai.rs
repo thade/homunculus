@@ -107,29 +107,37 @@ impl OpenAi {
         }
     }
 
-    fn tools() -> Value {
-        json!([
-            {"type": "function", "function": {"name": prompt::LOOKUP,
-                "description": "Run a read-only command and get its output.",
-                "parameters": prompt::lookup_schema()}},
-            {"type": "function", "function": {"name": prompt::PROPOSE,
-                "description": "Give the final shell command.",
-                "parameters": prompt::propose_schema()}}
-        ])
+    fn tools(lookups: bool) -> Value {
+        let lookup = json!({"type": "function", "function": {"name": prompt::LOOKUP,
+            "description": "Run a read-only command and get its output.",
+            "parameters": prompt::lookup_schema()}});
+        let propose = json!({"type": "function", "function": {"name": prompt::PROPOSE,
+            "description": "Give the final shell command.",
+            "parameters": prompt::propose_schema()}});
+        if lookups {
+            json!([lookup, propose])
+        } else {
+            json!([propose])
+        }
     }
 }
 
 impl Wire for OpenAi {
-    fn protocol(&self) -> &'static str {
-        prompt::TOOLS
+    fn protocol(&self, lookups: bool) -> &'static str {
+        if lookups {
+            prompt::TOOLS_WITH_LOOKUP
+        } else {
+            prompt::TOOLS
+        }
     }
 
     fn nudge(&self) -> &'static str {
         prompt::TOOLS_NUDGE
     }
 
-    fn request(&self, system: &str, history: &[Message]) -> HttpRequest {
-        self.endpoint.request(system, history, Some(Self::tools()))
+    fn request(&self, system: &str, history: &[Message], lookups: bool) -> HttpRequest {
+        self.endpoint
+            .request(system, history, Some(Self::tools(lookups)))
     }
 
     fn decode(&self, reply: &Value) -> Result<Turn, Error> {
@@ -376,6 +384,23 @@ mod tests {
             wire.decode(&empty),
             Ok(Turn::Text { assistant: None })
         ));
+    }
+
+    #[test]
+    fn the_lookup_tool_is_there_only_when_offered() {
+        let wire = OpenAi {
+            endpoint: Endpoint::new(&Config::default(), None),
+        };
+        let names = |lookups| {
+            let tools = wire.request("s", &[], lookups).body["tools"].take();
+            let tools = tools.as_array().unwrap().clone();
+            tools
+                .iter()
+                .map(|t| t["function"]["name"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(true), [prompt::LOOKUP, prompt::PROPOSE]);
+        assert_eq!(names(false), [prompt::PROPOSE]);
     }
 
     #[test]
