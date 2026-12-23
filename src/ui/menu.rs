@@ -24,6 +24,9 @@ pub enum Key {
 /// terminal's own editing.
 pub trait Terminal {
     fn key(&mut self) -> io::Result<Key>;
+    /// Throws away keys pressed but not yet read. The menu calls this so that
+    /// only a key pressed with the proposal on screen can answer it.
+    fn discard_input(&mut self) -> io::Result<()>;
     /// `None` on end of input.
     fn line(&mut self, prompt: &str) -> io::Result<Option<String>>;
     fn write(&mut self, s: &str) -> io::Result<()>;
@@ -730,6 +733,8 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, tier: Option<Tier>) -> io::Resul
         }
     };
     let st = Style::new(t.colour());
+    // The model call takes seconds; a key pressed during it answers nothing.
+    t.discard_input()?;
     t.write(&render(p, tier, st, t.width(), t.height()))?;
     loop {
         // Caps lock or an emphatic Y should still work.
@@ -744,7 +749,10 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, tier: Option<Tier>) -> io::Resul
             Key::Char('y') if need == Confirm::TypedYes => {
                 match t.line(&note(st, "type yes to run: ", t.width()))? {
                     Some(s) if s.trim() == "yes" => return Ok(run()),
-                    _ => say(t, st, "not run")?,
+                    _ => {
+                        t.discard_input()?;
+                        say(t, st, "not run")?;
+                    }
                 }
             }
             Key::Char('y') => return Ok(run()),
@@ -752,7 +760,9 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, tier: Option<Tier>) -> io::Resul
                 Some(s) if !s.trim().is_empty() => {
                     return Ok(Outcome::Refine(s.trim().to_owned()));
                 }
-                _ => {}
+                // Text pasted along with the `r` was meant for the line, and
+                // must not be read as menu keys now.
+                _ => t.discard_input()?,
             },
             // The width is asked again: the menu may have sat open through a resize.
             Key::Char('?') => t.write(&explain(p, st, t.width()))?,
@@ -775,6 +785,10 @@ mod tests {
         height: usize,
         /// Everything the menu wrote.
         out: String,
+        /// Pressed before the menu asked: read first unless discarded.
+        early: Vec<Key>,
+        /// Become `early` when a line is read.
+        with_line: Vec<Key>,
     }
 
     impl Scripted {
@@ -784,18 +798,28 @@ mod tests {
                 lines: lines.iter().rev().map(|l| l.map(str::to_owned)).collect(),
                 height: 24,
                 out: String::new(),
+                early: vec![],
+                with_line: vec![],
             }
         }
     }
 
     impl Terminal for Scripted {
         fn key(&mut self) -> io::Result<Key> {
+            if let Some(k) = self.early.pop() {
+                return Ok(k);
+            }
             Ok(self
                 .keys
                 .pop()
                 .expect("menu asked for more keys than scripted"))
         }
+        fn discard_input(&mut self) -> io::Result<()> {
+            self.early.clear();
+            Ok(())
+        }
         fn line(&mut self, _prompt: &str) -> io::Result<Option<String>> {
+            self.early.append(&mut self.with_line);
             Ok(self
                 .lines
                 .pop()
@@ -839,6 +863,21 @@ mod tests {
             menu(&mut t, &proposal(), None).unwrap(),
             Outcome::Run("rm -rf build".into())
         );
+    }
+
+    #[test]
+    fn keys_pressed_before_the_menu_asked_do_not_answer_it() {
+        // While the model was thinking.
+        let mut t = Scripted::new(&[Key::Char('q')], &[]);
+        t.early = vec![Key::Char('y')];
+        assert_eq!(menu(&mut t, &proposal(), None).unwrap(), Outcome::Quit);
+
+        // Pasted along with a key that then read an empty line.
+        for (key, tier) in [('r', None), ('y', Some(Tier::Privileged))] {
+            let mut t = Scripted::new(&[Key::Char(key), Key::Char('q')], &[Some("")]);
+            t.with_line = vec![Key::Char('c')];
+            assert_eq!(menu(&mut t, &proposal(), tier).unwrap(), Outcome::Quit);
+        }
     }
 
     #[test]
