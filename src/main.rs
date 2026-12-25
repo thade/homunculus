@@ -104,7 +104,7 @@ impl Host for CliHost<'_> {
                 if let Some(line) = &mut self.thinking {
                     line.hide();
                 }
-                eprintln!("hm: {cause}; retry {attempt} in {}s", delay.as_secs());
+                complain(&format!("{cause}; retry {attempt} in {}s", delay.as_secs()));
                 if let Some(line) = &mut self.thinking {
                     line.show();
                 }
@@ -191,11 +191,17 @@ fn capped(req: &Request, p: &Proposal) -> anyhow::Result<Risk> {
     Ok(risk)
 }
 
+/// An error on stderr. It may quote a server or the model, so it is escaped
+/// like a command, and what looks like a secret is taken out.
+fn complain(what: &str) {
+    eprintln!("hm: {}", pasteable(&redact(what)).0);
+}
+
 fn main() -> ExitCode {
     match main_inner() {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("hm: {e:#}");
+            complain(&format!("{e:#}"));
             ExitCode::FAILURE
         }
     }
@@ -353,7 +359,7 @@ impl Hm {
         match session.add(&ask.name, cmd, executed, action, &self.cwd) {
             Ok(id) => id,
             Err(e) => {
-                eprintln!("hm: -c will not know of this command: {e}");
+                complain(&format!("-c will not know of this command: {e}"));
                 None
             }
         }

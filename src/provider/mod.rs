@@ -150,7 +150,7 @@ pub trait Provider {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("{0}")]
+    #[error(transparent)]
     Http(#[from] reqwest::Error),
     #[error("API returned {status}: {body}")]
     Api { status: u16, body: String },
@@ -160,6 +160,9 @@ pub enum Error {
     Truncated,
     #[error("model finished without proposing a command")]
     NoProposal,
+    /// With what the model said instead.
+    #[error("model gave no command{}", said(.0))]
+    NoCommand(String),
     #[error("model exceeded {0} lookups")]
     TooManyLookups(usize),
     #[error("model called an unknown tool: {0}")]
@@ -168,6 +171,15 @@ pub enum Error {
     Parse(String),
     #[error("{0} is not set")]
     MissingKey(String),
+}
+
+fn said(why: &str) -> String {
+    let why = why.split_whitespace().collect::<Vec<_>>().join(" ");
+    if why.is_empty() {
+        why
+    } else {
+        format!(": {why}")
+    }
 }
 
 /// The `[provider]` table of config.toml.
@@ -179,8 +191,9 @@ pub struct Config {
     /// OpenAI-compatible only. Ollama: `http://localhost:11434/v1`.
     pub base_url: String,
     /// Environment variable holding the API key. Anthropic default
-    /// `ANTHROPIC_API_KEY`, OpenAI-compatible default `OPENAI_API_KEY`.
-    /// Optional for the OpenAI-compatible provider: local servers need none.
+    /// `ANTHROPIC_API_KEY`. The OpenAI-compatible default is
+    /// `OPENAI_API_KEY` for OpenAI itself, and none for any other server:
+    /// that key is not for them, and local ones need none.
     pub api_key_env: Option<String>,
     /// Anthropic: `output_config.effort`, default `low`. OpenAI-compatible:
     /// sent as `reasoning_effort` only when set, since not every server
@@ -202,22 +215,32 @@ pub struct Config {
 }
 
 impl Config {
-    /// The environment variable the API key is read from.
-    pub fn key_var(&self) -> &str {
+    /// The environment variable the API key is read from. `None` if no key is
+    /// to be sent.
+    pub fn key_var(&self) -> Option<&str> {
         let default = match self.kind {
-            Kind::Anthropic => "ANTHROPIC_API_KEY",
-            Kind::OpenAi => "OPENAI_API_KEY",
+            Kind::Anthropic => Some("ANTHROPIC_API_KEY"),
+            Kind::OpenAi => is_openai(&self.base_url).then_some("OPENAI_API_KEY"),
         };
-        self.api_key_env.as_deref().unwrap_or(default)
+        self.api_key_env.as_deref().or(default)
     }
 
     /// `key_var` for the screen. `None` if it does not look like the name of
     /// a variable: it may be the key itself, put there by mistake.
     pub fn key_var_shown(&self) -> Option<&str> {
-        let var = self.key_var();
+        let var = self.key_var()?;
         let plain = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
         (var.chars().all(plain) || std::env::var_os(var).is_some()).then_some(var)
     }
+}
+
+/// Whether requests go to OpenAI, and encrypted. It has a host for each
+/// region too, such as `eu.api.openai.com`.
+fn is_openai(base_url: &str) -> bool {
+    reqwest::Url::parse(base_url).is_ok_and(|url| {
+        let host = url.host_str().unwrap_or_default();
+        url.scheme() == "https" && (host == "api.openai.com" || host.ends_with(".api.openai.com"))
+    })
 }
 
 /// Apply `extra` on top of a request body.
@@ -272,7 +295,8 @@ pub fn from_config(cfg: &Config) -> Result<Box<dyn Provider>, Error> {
 }
 
 fn key_from_env(cfg: &Config) -> Result<String, Error> {
-    std::env::var(cfg.key_var()).map_err(|_| {
+    let key = cfg.key_var().and_then(|var| std::env::var(var).ok());
+    key.ok_or_else(|| {
         let shown = cfg.key_var_shown();
         Error::MissingKey(
             shown
@@ -280,6 +304,54 @@ fn key_from_env(cfg: &Config) -> Result<String, Error> {
                 .into(),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openais_key_is_for_openai() {
+        let cfg = |base_url: &str, api_key_env: Option<&str>| Config {
+            kind: Kind::OpenAi,
+            base_url: base_url.into(),
+            api_key_env: api_key_env.map(str::to_owned),
+            ..Config::default()
+        };
+        for url in [
+            "https://api.openai.com/v1",
+            "https://api.openai.com:443/v1/",
+            "https://API.OpenAI.com/v1",
+            "https://eu.api.openai.com/v1",
+        ] {
+            assert_eq!(cfg(url, None).key_var(), Some("OPENAI_API_KEY"), "{url}");
+        }
+        for url in [
+            "https://openrouter.ai/api/v1",
+            "http://localhost:11434/v1",
+            "http://api.openai.com/v1",
+            "https://api.openai.com.example.com/v1",
+            "https://api.openai.com@example.com/v1",
+            "https://example.com/api.openai.com/v1",
+            "https://example.com?https://api.openai.com",
+            "https://notapi.openai.com.evil/v1",
+            "https://myapi.openai.com/v1",
+            "api.openai.com/v1",
+            "",
+        ] {
+            assert_eq!(cfg(url, None).key_var(), None, "{url}");
+            // Unless the config says so.
+            for var in ["OPENAI_API_KEY", "OTHER_KEY"] {
+                assert_eq!(cfg(url, Some(var)).key_var(), Some(var), "{url}");
+            }
+        }
+        // `base_url` means nothing to Anthropic.
+        let cfg = Config {
+            base_url: "https://example.com".into(),
+            ..Config::default()
+        };
+        assert_eq!(cfg.key_var(), Some("ANTHROPIC_API_KEY"));
+    }
 }
 
 #[cfg(test)]

@@ -144,16 +144,21 @@ fn confirm_for(tier: Tier) -> Confirm {
 /// The tier, how many lines the command has when that is worth saying, and
 /// the first few reasons it is not read-only.
 pub fn badge(risk: &Risk, lines: Option<usize>) -> String {
-    const SHOWN: usize = 3;
-    let mut s = label(risk.tier).to_owned();
-    if let Some(n) = lines {
-        s += &format!(" · {n} line{}", if n == 1 { "" } else { "s" });
-    }
+    badge_with(risk, &lines.map(length).unwrap_or_default(), 3)
+}
+
+fn length(lines: usize) -> String {
+    format!(" · {lines} line{}", if lines == 1 { "" } else { "s" })
+}
+
+/// The tier, `length` after it, and at most `most` reasons.
+fn badge_with(risk: &Risk, length: &str, most: usize) -> String {
+    let mut s = label(risk.tier).to_owned() + length;
     if !risk.reasons.is_empty() {
-        let shown: Vec<_> = risk.reasons.iter().take(SHOWN).map(|r| prose(r)).collect();
+        let shown: Vec<_> = risk.reasons.iter().take(most).map(|r| prose(r)).collect();
         s += &format!(": {}", shown.join("; "));
-        if risk.reasons.len() > SHOWN {
-            s += &format!("; and {} more", risk.reasons.len() - SHOWN);
+        if risk.reasons.len() > most {
+            s += &format!("; and {} more", risk.reasons.len() - most);
         }
     }
     s
@@ -562,7 +567,7 @@ fn fold(groups: &[(usize, Vec<String>)], avail: usize) -> Option<(usize, usize, 
 /// `height` is the terminal's: one row is kept for whatever follows the
 /// body, and a command that would still not fit is folded.
 pub fn body(p: &Proposal, risk: &Risk, st: Style, width: usize, height: usize) -> String {
-    body_within(p, risk, st, width, height.saturating_sub(1))
+    body_within(p, risk, st, width, height.saturating_sub(1), false).0
 }
 
 /// `body` in at most `rows` rows where it can be: a command taller than the
@@ -571,8 +576,19 @@ pub fn body(p: &Proposal, risk: &Risk, st: Style, width: usize, height: usize) -
 /// lines it hides, and the badge then says how many lines the command has.
 /// So the first line, which is what a crafted command would push off the
 /// screen, and the last, which is what the user has just read, are both in
-/// view when the key is pressed.
-fn body_within(p: &Proposal, risk: &Risk, st: Style, width: usize, rows: usize) -> String {
+/// view when the key is pressed. Also says whether it was folded: what the
+/// fold hides may be the line that matters, so the menu runs nothing then.
+///
+/// If it is to be `whole` it is all there, however tall, with every reason. A
+/// part of it is off the screen then, and the badge says where.
+fn body_within(
+    p: &Proposal,
+    risk: &Risk,
+    st: Style,
+    width: usize,
+    rows: usize,
+    whole: bool,
+) -> (String, bool) {
     let tier = risk.tier;
     let bar = bar(tier, st);
     let room = width.saturating_sub(GUTTER).max(1);
@@ -623,13 +639,27 @@ fn body_within(p: &Proposal, risk: &Risk, st: Style, width: usize, rows: usize) 
         }
         s
     };
+    let mut s = String::new();
+    let all: Vec<&String> = groups.iter().flat_map(|(_, rows)| rows).collect();
+    if whole {
+        for line in &all {
+            s.push_str(line);
+            s.push('\n');
+        }
+        let mut length = length(total_lines);
+        let end = rest(&badge_with(risk, &length, usize::MAX));
+        if all.len() + end.lines().count() <= rows {
+            return (s + &end, false);
+        }
+        length += ", scroll up for the first";
+        return (s + &rest(&badge_with(risk, &length, usize::MAX)), false);
+    }
     let plain = rest(&badge(risk, None));
     let counted = rest(&badge(risk, Some(total_lines)));
     let avail = |rest: &str| rows.saturating_sub(rest.lines().count());
 
-    let mut s = String::new();
-    let all: Vec<&String> = groups.iter().flat_map(|(_, rows)| rows).collect();
-    match fold(&groups, avail(&plain)).and_then(|_| fold(&groups, avail(&counted))) {
+    let fold = fold(&groups, avail(&plain)).and_then(|_| fold(&groups, avail(&counted)));
+    match fold {
         None => {
             for line in all {
                 s.push_str(line);
@@ -662,14 +692,16 @@ fn body_within(p: &Proposal, risk: &Risk, st: Style, width: usize, rows: usize) 
             s.push_str(&counted);
         }
     }
-    s
+    (s, fold.is_some())
 }
 
 /// The key hints, which wrap between keys and never inside one, a line each
 /// without the bar.
-fn hints(p: &Proposal, tier: Tier, st: Style, room: usize) -> Vec<String> {
+fn hints(p: &Proposal, tier: Tier, st: Style, room: usize, folded: bool) -> Vec<String> {
     let run = if !p.placeholders.is_empty() {
         ("⏎", "fill in at prompt")
+    } else if folded {
+        ("⏎", "show all")
     } else {
         match confirm_for(tier) {
             Confirm::Enter => ("⏎", "run"),
@@ -705,18 +737,34 @@ fn key_lines(hints: &[(&str, &str)], st: Style, room: usize) -> Vec<String> {
 /// drawn in at most `height` rows where the body can be folded to make it
 /// so, so the first line of the command is on screen beside the keys.
 pub fn render(p: &Proposal, risk: &Risk, st: Style, width: usize, height: usize) -> String {
+    draw(p, risk, st, width, height, false).0
+}
+
+/// `render`, and whether the command was folded. `whole` is all of it, however
+/// tall.
+fn draw(
+    p: &Proposal,
+    risk: &Risk,
+    st: Style,
+    width: usize,
+    height: usize,
+    whole: bool,
+) -> (String, bool) {
     let bar = bar(risk.tier, st);
     let room = width.saturating_sub(GUTTER).max(1);
-    let hints = hints(p, risk.tier, st, room);
-    let mut s = body_within(p, risk, st, width, height.saturating_sub(1 + hints.len()));
+    let hints = |folded| hints(p, risk.tier, st, room, folded);
+    // Which hints there are depends on the fold, so it leaves room for either.
+    let below = 1 + hints(false).len().max(hints(true).len());
+    let rows = height.saturating_sub(below);
+    let (mut s, folded) = body_within(p, risk, st, width, rows, whole);
     s.push_str(&bar);
     s.push('\n');
-    for hint in hints {
+    for hint in hints(folded) {
         s.push_str(&bar);
         s.push_str(&hint);
         s.push('\n');
     }
-    s
+    (s, folded)
 }
 
 /// Lines under the body, past the bar: indented, wrapped to the width like
@@ -836,33 +884,53 @@ fn fresh_line(st: Style, width: usize) -> String {
 }
 
 /// Show the proposal and wait for a decision. The key hints then go, since the
-/// keys do nothing any more, unless something was written below them.
+/// keys do nothing any more, unless something was written below them. A command
+/// that had to be folded does not run from there: the run key draws all of it,
+/// and pressed again it runs.
 pub fn menu(t: &mut dyn Terminal, p: &Proposal, risk: &Risk) -> io::Result<Outcome> {
     let st = Style::new(t.colour());
-    // The model call takes seconds; a key pressed during it answers nothing.
-    t.discard_input()?;
-    let width = t.width();
-    t.write(&render(p, risk, st, width, t.height()))?;
-    let mut below = false;
-    let outcome = decide(t, p, risk, st, &mut below)?;
-    // After a resize the terminal has wrapped the rows anew, and counting
-    // them could take off part of the command.
-    if !below && t.width() == width {
-        let room = width.saturating_sub(GUTTER).max(1);
-        t.write(&st.erase(1 + hints(p, risk.tier, st, room).len()))?;
+    let mut whole = false;
+    loop {
+        // The model call takes seconds; a key pressed during it answers
+        // nothing. Nor does one pressed before all of the command was drawn.
+        t.discard_input()?;
+        let width = t.width();
+        // The cursor is left on a row of its own, below the menu.
+        let height = t.height().saturating_sub(1);
+        let (text, folded) = draw(p, risk, st, width, height, whole);
+        t.write(&text)?;
+        let mut below = false;
+        let outcome = decide(t, p, risk, st, folded, &mut below)?;
+        // After a resize the terminal has wrapped the rows anew, and counting
+        // them could take off part of the command.
+        let countable = !below && t.width() == width;
+        let Some(outcome) = outcome else {
+            if countable {
+                t.write(&st.erase(text.lines().count()))?;
+            }
+            whole = true;
+            continue;
+        };
+        if countable {
+            let room = width.saturating_sub(GUTTER).max(1);
+            let hints = hints(p, risk.tier, st, room, folded);
+            t.write(&st.erase(1 + hints.len()))?;
+        }
+        return Ok(outcome);
     }
-    Ok(outcome)
 }
 
-/// Reads keys until one decides, ignoring those that mean nothing. `below` is
-/// set once anything has been written under the menu.
+/// Reads keys until one decides, ignoring those that mean nothing. `None` is
+/// to show all of a command that is `folded`. `below` is set once anything has
+/// been written under the menu.
 fn decide(
     t: &mut dyn Terminal,
     p: &Proposal,
     risk: &Risk,
     st: Style,
+    folded: bool,
     below: &mut bool,
-) -> io::Result<Outcome> {
+) -> io::Result<Option<Outcome>> {
     // A command with placeholders cannot run as-is: the run keys hand it to
     // the prompt instead, and the menu stays so ? and r still work.
     let fill = !p.placeholders.is_empty();
@@ -886,25 +954,26 @@ fn decide(
             k => k,
         };
         match key {
-            Key::Enter if need == Confirm::Enter => return Ok(run()),
+            Key::Enter | Key::Char('y') if folded && !fill => return Ok(None),
+            Key::Enter if need == Confirm::Enter => return Ok(Some(run())),
             Key::Enter => say(t, st, "this command needs y to run")?,
-            Key::Char('y') if need == Confirm::Y => return Ok(run()),
+            Key::Char('y') if need == Confirm::Y => return Ok(Some(run())),
             Key::Char('y') if need == Confirm::TypedYes => {
                 *below = true;
                 match t.line(&note(st, "type yes to run: ", t.width()))? {
-                    Some(s) if s.trim() == "yes" => return Ok(run()),
+                    Some(s) if s.trim() == "yes" => return Ok(Some(run())),
                     _ => {
                         t.discard_input()?;
                         say(t, st, "not run")?;
                     }
                 }
             }
-            Key::Char('y') => return Ok(run()),
+            Key::Char('y') => return Ok(Some(run())),
             Key::Char('r') => {
                 *below = true;
                 match t.line(&note(st, "refine: ", t.width()))? {
                     Some(s) if !s.trim().is_empty() => {
-                        return Ok(Outcome::Refine(s.trim().to_owned()));
+                        return Ok(Some(Outcome::Refine(s.trim().to_owned())));
                     }
                     // Text pasted along with the `r` was meant for the line,
                     // and must not be read as menu keys now.
@@ -913,9 +982,9 @@ fn decide(
             }
             // The width is asked again: the menu may have sat open through a resize.
             Key::Char('?') => t.write(&explain(p, st, t.width()))?,
-            Key::Char('c') => return Ok(Outcome::Copy(cmd())),
-            Key::Tab => return Ok(Outcome::Prompt(cmd())),
-            Key::Char('q') | Key::Esc | Key::CtrlC => return Ok(Outcome::Quit),
+            Key::Char('c') => return Ok(Some(Outcome::Copy(cmd()))),
+            Key::Tab => return Ok(Some(Outcome::Prompt(cmd()))),
+            Key::Char('q') | Key::Esc | Key::CtrlC => return Ok(Some(Outcome::Quit)),
             _ => continue,
         }
         *below = true;
@@ -1544,7 +1613,7 @@ mod tests {
         // The rows kept on either side are whole lines, each still marked.
         assert!(rows[1..].iter().all(|l| l.contains(BREAK)), "{out}");
         // The badge, the warning and the keys are all still there.
-        assert!(out.contains("destructive") && out.contains("y run"));
+        assert!(out.contains("destructive") && out.contains("⏎ show all"));
 
         // The same at the width of a phone: the hints take more rows, the
         // command gets fewer, the counted badge wraps like any row, and the
@@ -1625,6 +1694,97 @@ mod tests {
         t.height = 40;
         menu(&mut t, &p, &wide()).unwrap();
         assert!(!t.out.contains("more lines"));
+    }
+
+    #[test]
+    fn a_folded_command_runs_only_once_all_of_it_was_shown() {
+        // The line that matters is in the middle, and its reason is the last.
+        let mut p = tall(30);
+        p.command = p.command.replace("echo step 15", "rm -r ~/HIDDEN");
+        let reasons: Vec<String> = (1..=5).map(|i| format!("reason {i}")).collect();
+        let run = Outcome::Run(p.command.clone());
+        let hidden = |s: &str| !s.contains("HIDDEN") && !s.contains("reason 5");
+        for (tier, keys, lines) in [
+            (Tier::Read, &[Key::Enter, Key::Enter][..], &[][..]),
+            (Tier::Read, &[Key::Char('y'), Key::Enter], &[]),
+            (Tier::WriteWide, &[Key::Char('y'), Key::Char('y')], &[]),
+            // Enter shows it, and is still not enough to run it.
+            (
+                Tier::WriteWide,
+                &[Key::Enter, Key::Enter, Key::Char('y')],
+                &[],
+            ),
+            (
+                Tier::Privileged,
+                &[Key::Char('y'), Key::Char('y')],
+                &[Some("yes")],
+            ),
+        ] {
+            let risk = Risk {
+                tier,
+                reasons: reasons.clone(),
+            };
+            let mut t = Scripted::new(keys, lines);
+            t.height = 12;
+            assert_eq!(menu(&mut t, &p, &risk).unwrap(), run);
+            assert!(t.keys.is_empty() && t.lines.is_empty());
+            let (folded, all) = t.out.split_once("show all").unwrap();
+            assert!(folded.contains("more lines") && hidden(folded), "{folded}");
+            for line in p.command.lines() {
+                assert!(all.contains(line), "{line} is not in\n{all}");
+            }
+            assert!(all.contains("reason 5"));
+            assert!(all.contains("30 lines, scroll up for the first"), "{all}");
+            assert!(!all.contains("more line") && !all.contains("show all"));
+        }
+        // Folded, it can be left, copied, or put at the prompt.
+        for (key, want) in [
+            (Key::Char('q'), Outcome::Quit),
+            (Key::Char('c'), Outcome::Copy(p.command.clone())),
+            (Key::Tab, Outcome::Prompt(p.command.clone())),
+        ] {
+            let mut t = Scripted::new(&[key], &[]);
+            t.height = 12;
+            assert_eq!(menu(&mut t, &p, &wide()).unwrap(), want);
+            assert!(hidden(&t.out));
+        }
+        // With a gap to fill in it goes to the prompt, and does not run.
+        p.placeholders.push("dir".into());
+        let mut t = Scripted::new(&[Key::Enter], &[]);
+        t.height = 12;
+        let want = Outcome::Prompt(p.command.clone());
+        assert_eq!(menu(&mut t, &p, &wide()).unwrap(), want);
+        assert!(!t.out.contains("show all"));
+    }
+
+    #[test]
+    fn all_of_a_command_takes_the_place_of_the_fold() {
+        let p = tall(30);
+        let menu_of = |keys: &[Key], widths: &[usize]| {
+            let mut t = Scripted::new(keys, &[]);
+            (t.height, t.colour, t.widths) = (12, true, widths.to_vec());
+            menu(&mut t, &p, &wide()).unwrap();
+            t.out
+        };
+        let (y, q) = (Key::Char('y'), Key::Char('q'));
+        // The fold is as tall as the terminal, less the row for the cursor:
+        // that one would push the first line off the screen.
+        let folded = render(&p, &wide(), Style::new(true), 80, 11);
+        assert_eq!(folded.lines().count(), 11);
+        let erase = format!("\x1b[{}A\x1b[J", folded.lines().count());
+        assert!(menu_of(&[y, q], &[80]).starts_with(&(folded.clone() + &erase)));
+        // Not if something was written below, or the rows have moved.
+        assert!(!menu_of(&[Key::Char('?'), y, q], &[80]).contains(&erase));
+        assert!(!menu_of(&[y, q], &[80, 60]).contains(&erase));
+        // With room for it by then, there is nowhere to scroll.
+        let (all, _) = draw(&p, &wide(), Style::new(false), 80, 34, true);
+        assert_eq!(all.lines().count(), 34);
+        assert!(all.contains("30 lines") && !all.contains("scroll"));
+        // A key pressed too early does not run it.
+        let mut t = Scripted::new(&[y, q], &[]);
+        t.height = 12;
+        t.early = vec![y, y];
+        assert_eq!(menu(&mut t, &p, &wide()).unwrap(), Outcome::Quit);
     }
 
     #[test]

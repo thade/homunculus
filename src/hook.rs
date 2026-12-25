@@ -82,12 +82,15 @@ fn write_decision(
     step: Option<&str>,
     cmd: &str,
 ) -> io::Result<()> {
+    let refuse = |why| Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     // A NUL ends an argument: the shell would run less than was shown.
     if cmd.contains('\0') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the command has a NUL character in it",
-        ));
+        return refuse("the command has a NUL character in it");
+    }
+    // The shell takes the line breaks off the end of what it is sent, so the
+    // line with the action would be all there is, and be run as the command.
+    if cmd.trim().is_empty() {
+        return refuse("the command is empty");
     }
     let step = step.map(|s| format!(" {s}")).unwrap_or_default();
     write!(out, "{}{step}\n{cmd}", action.name())
@@ -204,6 +207,10 @@ mod tests {
         assert_eq!(sent(Action::Prompt, "ls").unwrap(), "prompt\nls");
         assert_eq!(sent(Action::to_run("cd /"), "cd /").unwrap(), "shell\ncd /");
         assert!(sent(Action::Run, "ls \0 rm").is_err());
+        for blank in ["", " ", "\n", " \n\t\n"] {
+            assert!(sent(Action::Run, blank).is_err(), "{blank:?}");
+            assert!(sent(Action::Prompt, blank).is_err(), "{blank:?}");
+        }
         let mut out = Vec::new();
         write_decision(&mut out, Action::Run, Some("5f"), "ls").unwrap();
         assert_eq!(out, b"run 5f\nls");

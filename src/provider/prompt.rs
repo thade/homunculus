@@ -181,7 +181,12 @@ pub fn propose_schema() -> Value {
 }
 
 pub fn parse_proposal(input: &Value) -> Result<Proposal, Error> {
-    serde_json::from_value(input.clone()).map_err(|e| Error::Parse(e.to_string()))
+    let p: Proposal =
+        serde_json::from_value(input.clone()).map_err(|e| Error::Parse(e.to_string()))?;
+    if p.command.trim().is_empty() {
+        return Err(Error::NoCommand(p.explanation));
+    }
+    Ok(p)
 }
 
 pub fn lookup_arg(input: &Value) -> Result<&str, Error> {
@@ -226,6 +231,13 @@ mod tests {
     #[test]
     fn proposal_needs_a_command() {
         assert!(parse_proposal(&json!({"explanation": "x"})).is_err());
+        for blank in ["", " ", "\n", " \n\t\n"] {
+            let p = json!({"command": blank, "explanation": "there is no\nsuch thing"});
+            let err = parse_proposal(&p).unwrap_err().to_string();
+            assert_eq!(err, "model gave no command: there is no such thing");
+        }
+        let err = parse_proposal(&json!({"command": "", "explanation": ""})).unwrap_err();
+        assert_eq!(err.to_string(), "model gave no command");
     }
 
     #[test]

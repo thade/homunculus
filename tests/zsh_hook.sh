@@ -34,6 +34,7 @@ proposal FAIL {echo try=$((60+6)); [ -e "$HOME/mark" ] || { touch "$HOME/mark"; 
 proposal SLOW {echo slow=$((80+8)); sleep 1; exit 4}
 proposal ASK {ls | grep nothing-like-it}
 proposal BADCD {cd /nonexistent}
+proposal BLANK "\n"
 proposal TRAP {echo up=$((70+7)); sleep 5}
 # A file whose `typeset` must reach the session.
 set env(HM_SRC) [exec mktemp]
@@ -68,6 +69,14 @@ spawn zsh -f -i
 send "unsetopt prompt_sp; setopt banghist; PS1='rea''dy> '\r"
 need "ready> "
 send "eval \"\$(command hm --init zsh)\"\r"
+need "ready> "
+
+# A blank command is refused: the line with hm's own words is not run for it.
+hm BLANK \r
+need "the command is empty"
+need "ready> "
+send "echo blank=\$((\$?+200))\r"
+need "blank=201"
 need "ready> "
 
 # An ordinary command runs under bash, and hm returns its exit code.

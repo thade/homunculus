@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::provider::http::truncate;
+use crate::provider::http::excerpt;
 use crate::provider::{
     Call, Config, Effort, Error, HttpRequest, Message, ToolResult, Turn, Wire, merge_extra, prompt,
 };
@@ -20,9 +20,9 @@ pub(crate) struct Endpoint {
 
 impl Endpoint {
     /// The key is optional: local servers ignore it, and a remote one without
-    /// it answers 401, which says more than we could guess here.
+    /// it answers 401.
     pub fn from_env(cfg: &Config) -> Self {
-        Self::new(cfg, std::env::var(cfg.key_var()).ok())
+        Self::new(cfg, cfg.key_var().and_then(|var| std::env::var(var).ok()))
     }
 
     pub fn new(cfg: &Config, key: Option<String>) -> Self {
@@ -71,12 +71,10 @@ pub(crate) fn message(reply: &Value) -> Result<&Value, Error> {
                     .as_u64()
                     .and_then(|c| u16::try_from(c).ok())
                     .unwrap_or(200),
-                body: truncate(
-                    error["message"]
-                        .as_str()
-                        .map_or_else(|| error.to_string(), str::to_owned),
-                    500,
-                ),
+                body: match error["message"].as_str() {
+                    Some(message) => excerpt(message),
+                    None => excerpt(&error.to_string()),
+                },
             });
         }
     }

@@ -78,6 +78,7 @@ fn complaint(e: &Error) -> String {
         Error::Parse(e) => format!("arguments did not match the schema: {e}"),
         Error::TooManyLookups(_) => "no lookups left; propose a command now".into(),
         Error::UnknownTool(_) => "unknown tool".into(),
+        Error::NoCommand(_) => "the command is empty; propose one that can run".into(),
         e => e.to_string(),
     }
 }

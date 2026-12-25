@@ -41,7 +41,7 @@ Set `ANTHROPIC_API_KEY`, or see [Providers](#providers). Every request sends the
 
 ## Providers
 
-Anthropic, or anything with an OpenAI-compatible API, including Ollama for local models. Example configs for each are in [examples/](examples/); point `HM_CONFIG` at one to try it. `hm --config` prints the settings in use, but never the API key.
+Anthropic, or anything with an OpenAI-compatible API, including Ollama for local models. Example configs for each are in [examples/](examples/); point `HM_CONFIG` at one to try it. `OPENAI_API_KEY` is sent to OpenAI only; for another server, name the variable that has its key with `api_key_env`. `hm --config` prints the settings in use, but never the API key.
 
 ## Planned CLI
 

@@ -29,6 +29,9 @@ set mid {}
 for {set i 2} {$i < 30} {incr i} { append mid "echo step $i\\n" }
 set env(TALL) "{\"command\":\"echo FIRST_LINE\\n${mid}echo LAST_LINE\",\"explanation\":\"\",\"warnings\":\[\]}"
 set tall {HM_FAKE_PROPOSAL="$TALL"}
+# The same with a write in the middle, that the fold hides.
+set env(HID) "{\"command\":\"echo FIRST_LINE\\n${mid}echo x > /nonexistent/x\\n${mid}echo RAN_\$((3-2))\",\"explanation\":\"\",\"warnings\":\[\]}"
+set hid {HM_FAKE_PROPOSAL="$HID"}
 # A command that handles Ctrl-C itself and carries on.
 set env(TRAP) {{"command":"trap 'echo GOT_INT' INT; echo READY; sleep 5; exit 7","explanation":"","warnings":["a warning"]}}
 set trap {HM_FAKE_PROPOSAL="$TRAP"}
@@ -87,6 +90,19 @@ need "more lines"
 need "LAST_LINE"
 need "30 lines"
 send "q"
+need "$ "
+# It does not run from there. The run key shows all of it, and then runs it.
+send "$hid $hm say hi\r"
+need "FIRST_LINE"
+need "more lines"
+need "show all"
+send "y"
+need "writes `/nonexistent/x`"
+send "\r"
+need "needs y"
+send "y"
+need "running"
+need "RAN_1"
 need "$ "
 
 # A y typed before the menu is up does not answer it: ? still gets its

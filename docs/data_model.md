@@ -34,7 +34,7 @@ max_retries = 2                 # on 429 / 5xx
 thinking = { type = "disabled" }   # e.g. Z.ai; Ollama wants think = false
 ```
 
-`HM_CONFIG=<path>` reads a different file instead, for trying a provider without touching the real config; the file must exist. An unknown key is an error in either file. The API key comes from the environment, never from this file: `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` by default, or the variable named by `api_key_env`. The OpenAI-compatible provider works without one for local servers. `hm --config` prints the settings in use as a config.toml, defaults included, with comments that say which file they are from and whether the key is set. It never prints the key, and hides what looks like a secret in `base_url`, `api_key_env` or `extra`; for the same reason an error in the file gives the line number and does not quote the line. The directory is created `0700`.
+`HM_CONFIG=<path>` reads a different file instead, for trying a provider without touching the real config; the file must exist. An unknown key is an error in either file. The API key comes from the environment, never from this file: `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` if `base_url` is OpenAI's, or the variable named by `api_key_env`. Any other server gets a key only if `api_key_env` is set. The OpenAI-compatible provider works without one for local servers. `hm --config` prints the settings in use as a config.toml, defaults included, with comments that say which file they are from and whether the key is set. It never prints the key, and hides what looks like a secret in `base_url`, `api_key_env` or `extra`; for the same reason an error in the file gives the line number and does not quote the line. The directory is created `0700`.
 
 ### host.md
 

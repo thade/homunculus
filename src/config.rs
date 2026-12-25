@@ -88,18 +88,24 @@ pub fn show(cfg: &Config) -> anyhow::Result<String> {
             }
         }
     };
-    let key = match std::env::var_os(cfg.provider.key_var()) {
-        Some(k) if k.is_empty() => "is empty",
-        Some(_) => "is set (not shown)",
-        None if cfg.provider.kind == provider::Kind::OpenAi => {
-            "is not set, which only a local server accepts"
+    let key = match cfg.provider.key_var() {
+        None => "none is sent; api_key_env can name a variable that has one".into(),
+        Some(var) => {
+            let key = match std::env::var_os(var) {
+                Some(k) if k.is_empty() => "is empty",
+                Some(_) => "is set (not shown)",
+                None if cfg.provider.kind == provider::Kind::OpenAi => {
+                    "is not set, which only a local server accepts"
+                }
+                None => "is not set",
+            };
+            let shown = cfg.provider.key_var_shown();
+            let shown = shown.unwrap_or("the variable that api_key_env names");
+            format!("{shown} {key}")
         }
-        None => "is not set",
     };
-    let var = cfg.provider.key_var_shown();
-    let var = var.unwrap_or("the variable that api_key_env names");
     Ok(format!(
-        "# Settings: {from}\n# API key: {var} {key}\n\n{}",
+        "# Settings: {from}\n# API key: {key}\n\n{}",
         to_toml(cfg)?
     ))
 }
@@ -264,6 +270,15 @@ mod tests {
             !err.contains("SECRET") && err.contains("api_key_env"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_server_that_gets_no_key_is_shown_as_such() {
+        let text = "[provider]\nkind = \"openai\"\nbase_url = \"https://example.com/v1\"";
+        let shown = show(&toml::from_str(text).unwrap()).unwrap();
+        assert!(shown.contains("# API key: none is sent"), "{shown}");
+        assert!(!shown.contains("OPENAI_API_KEY"), "{shown}");
+        toml::from_str::<Config>(&shown).unwrap();
     }
 
     #[test]
