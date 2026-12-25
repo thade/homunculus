@@ -52,6 +52,11 @@ impl Word {
         (!self.splits && !self.text.contains(UNKNOWN)).then_some(&self.text)
     }
 
+    /// The text up to the first part that is not known.
+    pub fn known_start(&self) -> &str {
+        self.text.split(UNKNOWN).next().unwrap_or_default()
+    }
+
     pub fn is_flag(&self) -> bool {
         self.text.starts_with('-') && self.text.len() > 1
     }
@@ -66,6 +71,20 @@ impl Word {
     /// place nobody means: `/`, a top-level folder, the home folder, or
     /// `"$dir"/*` with `dir` empty.
     pub fn vital(&self) -> Option<String> {
+        // `{/usr,/etc}` is each of them.
+        if self.splits
+            && let Some((before, rest)) = self.text.split_once('{')
+            && let Some((list, after)) = rest.split_once('}')
+            && !after.contains('{')
+        {
+            return list.split(',').find_map(|item| {
+                Self {
+                    text: format!("{before}{item}{after}"),
+                    splits: false,
+                }
+                .vital()
+            });
+        }
         let mut t = self.text.as_str();
         while let Some(s) = ["/*", "/.*", "/.", "/"]
             .iter()
@@ -137,8 +156,15 @@ impl Word {
                 match text.trim_matches(|c| "${}".contains(c)) {
                     // Never empty and never a flag.
                     "HOME" => self.text.push('~'),
-                    "PWD" => self.text.push('.'),
-                    _ => self.unknown(!quoted),
+                    // But a folder may be called `x -delete`.
+                    "PWD" => {
+                        self.text.push('.');
+                        self.splits |= !quoted;
+                    }
+                    // `"$@"` and `"${x[@]}"` are a word for each item, quoted
+                    // or not, and `"${x:-$@}"` is too.
+                    _ if text.contains('@') => self.unknown(true),
+                    _ => self.unknown(!quoted && !is_number(text)),
                 }
             }
             "command_substitution" | "arithmetic_expansion" => self.unknown(!quoted),
@@ -197,4 +223,13 @@ impl Word {
             }
         }
     }
+}
+
+/// `$?`, `${#x}` and the like, which are never more than digits.
+fn is_number(expansion: &str) -> bool {
+    matches!(expansion, "$?" | "$#" | "$$" | "$!")
+        || expansion
+            .strip_prefix("${#")
+            .and_then(|s| s.strip_suffix('}'))
+            .is_some_and(|s| s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
 }

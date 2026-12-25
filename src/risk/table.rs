@@ -44,7 +44,7 @@ const READ: &[(&str, Rule)] = &[
     // The shell's own.
     ("cd", Any), ("pushd", Any), ("popd", Any), ("dirs", Flags("lpv", "", &[], 0)),
     ("pwd", Any), ("echo", Any), ("true", Any), ("false", Any), (":", Any), ("type", Any),
-    ("exit", Any), ("return", Any), ("break", Any), ("continue", Any), ("wait", Any),
+    ("exit", Any), ("return", Any), ("break", Any), ("continue", Any), ("wait", Flags("nf", "", &[], MANY)),
     ("printf", Custom(printf)), ("read", Custom(read)), ("history", Flags("0123456789", "", &[], 1)),
     ("jobs", Flags("lprs", "", &[], MANY)),
     // Files.
@@ -53,8 +53,7 @@ const READ: &[(&str, Rule)] = &[
     ("realpath", Any), ("readlink", Any), ("find", Custom(find)),
     ("file", Flags("bhiIkLNprsz0", "F", &["--brief", "--mime", "--mime-type", "--mime-encoding", "--dereference"], MANY)),
     ("fd", FD), ("fdfind", FD), ("eza", Any), ("exa", Any),
-    ("tree", Flags("adfghilpqrstuvxACDFJNSX", "LPI", &["--du", "--dirsfirst", "--gitignore", "--noreport", "--prune", "--filelimit"], MANY)),
-    ("mdls", Any), ("mdfind", Any), ("tar", Custom(tar)), ("unzip", Custom(unzip)), ("zipinfo", Any),
+    ("tree", Custom(tree)), ("mdls", Words(&["-name", "-raw", "-nullMarker"])), ("mdfind", Any), ("tar", Custom(tar)), ("unzip", Custom(unzip)), ("zipinfo", Any),
     // Text.
     ("grep", Any), ("egrep", Any), ("fgrep", Any), ("cut", Any), ("tr", Any), ("nl", Any),
     ("paste", Any), ("comm", Any), ("join", Any), ("rev", Any), ("fold", Any), ("fmt", Any),
@@ -77,15 +76,15 @@ const READ: &[(&str, Rule)] = &[
         "--invert-match", "--pcre2", "--null", "--no-messages", "--follow", "--regexp", "--column",
         "--vimgrep", "--trim", "--text", "--replace", "--type-list"], MANY)),
     ("bat", Flags("Apnl", "Hr", &["--plain", "--number", "--language", "--style", "--color", "--line-range"], MANY)),
-    ("less", Flags("eEFgiIMNRsSX", "", &[], MANY)), ("more", Flags("", "", &[], MANY)),
+    ("less", Custom(less)), ("more", Custom(less)),
     // The system.
     ("date", Custom(date)), ("cal", Any), ("uname", Any), ("sw_vers", Any), ("arch", BARE),
     ("whoami", Any), ("id", Any), ("groups", Any), ("who", Any), ("w", Any), ("last", Any),
     ("uptime", Any), ("hostname", Flags("sfIAid", "", &[], 0)), ("which", Any), ("whereis", Any),
     ("locale", Any), ("printenv", Any), ("env", BARE), ("sleep", Any), ("clear", Any),
-    ("man", Flags("afkw", "", &[], MANY)), ("mount", Flags("lv", "", &[], 0)), ("pbpaste", Any),
+    ("man", Custom(man)), ("mount", Flags("lv", "", &[], 0)), ("pbpaste", Any),
     ("ps", Any), ("pgrep", Any), ("free", Any), ("vmstat", Any), ("nproc", Any), ("lscpu", Any),
-    ("lsblk", Any), ("lsusb", Any), ("lspci", Any), ("vm_stat", Any), ("system_profiler", Any),
+    ("lsblk", Any), ("lsusb", Any), ("lspci", Flags("vnktmbDPx", "sd", &[], MANY)), ("vm_stat", Any), ("system_profiler", Any),
     ("top", Flags("0123456789", "bdlnosUu", &[], MANY)), ("netstat", Any),
     ("lsof", Flags("abCFlnNPRtUVw", "FcdgipsTu", &[], MANY)),
     ("ss", Flags("0467aelmnoprstuwxH", "f", &["--listening", "--tcp", "--udp", "--numeric", "--processes", "--all", "--summary"], MANY)),
@@ -95,10 +94,7 @@ const READ: &[(&str, Rule)] = &[
         "--follow", "--lines", "--output", "--priority", "--boot", "--user", "--disk-usage", "--list-boots"], MANY)),
     ("crontab", Custom(crontab)),
     ("nvidia-smi", Flags("L", "", &["--query-gpu", "--query-compute-apps", "--format", "--list-gpus"], 0)),
-    ("ffprobe", Words(&["-v", "-loglevel", "-hide_banner", "-i", "-of", "-print_format", "-output_format",
-        "-show_format", "-show_streams", "-show_entries", "-show_chapters", "-show_frames",
-        "-show_packets", "-select_streams", "-count_frames", "-count_packets", "-sexagesimal",
-        "-pretty", "-read_intervals"])),
+    ("ffprobe", Custom(ffprobe)),
     // By subcommand.
     ("command", Custom(command)),
     ("git", Custom(git)),
@@ -114,17 +110,21 @@ const READ: &[(&str, Rule)] = &[
         ("is-failed", SYSTEMCTL), ("show", SYSTEMCTL), ("cat", SYSTEMCTL), ("list-units", SYSTEMCTL),
         ("list-unit-files", SYSTEMCTL), ("list-timers", SYSTEMCTL), ("--failed", BARE)])),
     ("launchctl", Sub(&[("list", Any), ("print", Any)])),
-    ("brew", Sub(&[("list", Any), ("ls", Any), ("leaves", Any), ("deps", Any), ("uses", Any),
+    ("brew", Sub(&[("list", Any), ("ls", Any), ("leaves", Any),
+        ("deps", Flags("n", "", &["--tree", "--installed", "--direct", "--union", "--full-name", "--annotate",
+            "--include-build", "--include-optional", "--include-test", "--formula", "--cask", "--topological"], MANY)), ("uses", Any),
         ("--prefix", Any), ("--version", Any), ("--cellar", Any)])),
-    ("kubectl", Sub(&[("get", KUBECTL), ("describe", KUBECTL), ("logs", KUBECTL), ("top", KUBECTL)])),
+    ("kubectl", Sub(&[("get", KUBECTL), ("describe", KUBECTL), ("top", KUBECTL),
+        ("logs", Flags("fp", "nlc", &["--follow", "--previous", "--namespace", "--selector", "--container",
+            "--all-containers", "--tail", "--since", "--since-time", "--timestamps", "--prefix"], MANY))])),
     ("gh", Sub(&[
-        ("pr", Sub(&[("list", Any), ("view", Any), ("status", Any), ("checks", Any), ("diff", Any)])),
-        ("issue", Sub(&[("list", Any), ("view", Any), ("status", Any)])),
-        ("run", Sub(&[("list", Any), ("view", Any)])), ("release", Sub(&[("list", Any), ("view", Any)])),
-        ("repo", Sub(&[("list", Any), ("view", Any)]))])),
-    ("npm", Sub(&[("ls", Any), ("list", Any)])),
-    ("pip", Sub(&[("list", Any), ("show", Any), ("freeze", Any)])),
-    ("pip3", Sub(&[("list", Any), ("show", Any), ("freeze", Any)])),
+        ("pr", Sub(&[("list", GH), ("view", GH), ("status", GH), ("checks", GH), ("diff", GH)])),
+        ("issue", Sub(&[("list", GH), ("view", GH), ("status", GH)])),
+        ("run", Sub(&[("list", GH), ("view", GH)])), ("release", Sub(&[("list", GH), ("view", GH)])),
+        ("repo", Sub(&[("list", GH), ("view", GH)]))])),
+    ("npm", Sub(&[("ls", NPM_LS), ("list", NPM_LS)])),
+    ("pip", PIP),
+    ("pip3", PIP),
     ("diskutil", Sub(&[("list", Any), ("info", Any), ("apfs", Sub(&[("list", Any)]))])),
     ("ufw", Sub(&[("status", Flags("", "", &[], 1))])),
     ("ipconfig", Sub(&[("getifaddr", Any), ("ifcount", Any), ("getsummary", Any)])),
@@ -139,12 +139,28 @@ const FD: Rule = Flags("0aFgHIiLlpsu1q", "cdeEjStT", &["--hidden", "--no-ignore"
     "--changed-within", "--changed-before", "--full-path", "--ignore-case", "--case-sensitive",
     "--fixed-strings", "--follow", "--print0", "--color", "--max-results", "--list-details", "--owner"], MANY);
 #[rustfmt::skip]
+const NPM_LS: Rule = Flags("agl", "", &["--all", "--depth", "--global", "--long", "--json", "--parseable",
+    "--omit", "--link"], MANY);
+#[rustfmt::skip]
+const PIP: Rule = Sub(&[
+    ("list", Flags("oul", "", &["--outdated", "--uptodate", "--user", "--local", "--editable", "--format",
+        "--not-required", "--exclude"], MANY)),
+    ("show", Flags("f", "", &["--files", "--verbose"], MANY)),
+    ("freeze", Flags("l", "", &["--local", "--user", "--all", "--exclude"], 0)),
+]);
+#[rustfmt::skip]
 const SYSTEMCTL: Rule = Flags("al", "nptu", &["--all", "--no-pager", "--user", "--type", "--state",
     "--failed", "--lines", "--full", "--property", "--quiet", "--plain", "--value", "--no-legend"], MANY);
 #[rustfmt::skip]
-const KUBECTL: Rule = Flags("Awfp", "nolLc", &["--all-namespaces", "--namespace", "--output", "--selector",
-    "--watch", "--show-labels", "--sort-by", "--follow", "--tail", "--since", "--previous", "--container",
-    "--field-selector", "--no-headers", "--all-containers", "--timestamps", "--containers"], MANY);
+const KUBECTL: Rule = Flags("Aw", "nolL", &["--all-namespaces", "--namespace", "--output", "--selector",
+    "--watch", "--show-labels", "--sort-by", "--field-selector", "--no-headers", "--containers"], MANY);
+// Not `-w`, which opens a browser, though for `gh run list` it is a workflow.
+#[rustfmt::skip]
+const GH: Rule = Flags("cdv", "RLsaABHSlqtjbeum", &["--repo", "--limit", "--state", "--assignee", "--author",
+    "--base", "--head", "--search", "--label", "--json", "--jq", "--template", "--comments", "--draft",
+    "--log", "--log-failed", "--verbose", "--job", "--branch", "--event", "--user", "--workflow", "--status",
+    "--commit", "--milestone", "--mention", "--name-only", "--patch", "--color", "--required", "--attempt",
+    "--exit-status", "--language", "--visibility", "--topic", "--source", "--fork"], MANY);
 
 #[rustfmt::skip]
 const GIT_LOG: Rule = Flags("0123456789abcDgimprstuwz", "nLSGUMCl", &["--oneline", "--graph", "--all",
@@ -316,12 +332,105 @@ fn read(args: &[Word]) -> Check {
     for w in args {
         let text = w.fixed().ok_or(None)?;
         let fine = if w.is_flag() {
-            flag_known(text, "ers", "adinNptu", &[])
+            // A name may be attached: `-aPATH`, `-raPATH`.
+            let name = text.trim_start_matches(['-', 'e', 'r', 's']);
+            let name = name.strip_prefix('a').unwrap_or_default();
+            flag_known(text, "ers", "adinNptu", &[]) && (name.is_empty() || harmless_var(name))
         } else {
             harmless_var(text) || !text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         };
         if !fine || text.contains('[') {
             return Err(Some(format!("sets `{text}`")));
+        }
+    }
+    Ok(())
+}
+
+/// `+…` is typed into it as keys, and `!` there runs a program.
+fn less(args: &[Word]) -> Check {
+    apply("less", &Flags("eEFgiIMNRsSX", "", &[], MANY), args)?;
+    let keys = |w: &&Word| w.text.starts_with('+');
+    let safe = |w: &Word| {
+        let keys = &w.text[1..];
+        matches!(keys, "F" | "G") || keys.chars().all(|c| c.is_ascii_digit())
+    };
+    match args.iter().filter(keys).all(safe) {
+        true => Ok(()),
+        false => Err(None),
+    }
+}
+
+/// Only a plain name: Apple's `man` is a script that evaluates a path.
+fn man(args: &[Word]) -> Check {
+    apply("man", &Flags("afkw", "", &[], MANY), args)?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._+:-".contains(c);
+    match args.iter().all(|w| w.text.chars().all(plain)) {
+        true => Ok(()),
+        false => Err(None),
+    }
+}
+
+/// `L`, `P` and `I` take the next word, but the letters after them are still
+/// options: `-Lo 2 x` writes `x`.
+fn tree(args: &[Word]) -> Check {
+    let rule = Flags(
+        "adfghilpqrstuvxACDFJNSX",
+        "LPI",
+        &[
+            "--du",
+            "--dirsfirst",
+            "--gitignore",
+            "--noreport",
+            "--prune",
+            "--filelimit",
+        ],
+        MANY,
+    );
+    apply("tree", &rule, args)?;
+    for w in args
+        .iter()
+        .filter(|w| w.is_flag() && !w.text.starts_with("--"))
+    {
+        if let Some((_, rest)) = w.text.split_once(['L', 'P', 'I'])
+            && !rest.chars().all(|c| c.is_ascii_digit())
+        {
+            return Err(Some(unknown_flag("tree", &w.text)));
+        }
+    }
+    Ok(())
+}
+
+fn ffprobe(args: &[Word]) -> Check {
+    // What comes before a `:` is a protocol, with or without `//`.
+    let input = |w: &Word| {
+        if w.splits {
+            return Err(Some(loose("ffprobe")));
+        }
+        let start = w.known_start();
+        let unsure = !start.contains('/') && start != w.text;
+        match unsure || start.split('/').next().is_some_and(|s| s.contains(':')) {
+            true => Err(Some("may use the network".into())),
+            false => Ok(()),
+        }
+    };
+    let mut args = args.iter();
+    while let Some(w) = args.next() {
+        if w.may_be_flag() {
+            return Err(Some(loose("ffprobe")));
+        }
+        match w.text.as_str() {
+            "-i" => input(args.next().ok_or(None)?)?,
+            "-v" | "-loglevel" | "-of" | "-print_format" | "-output_format" | "-show_entries"
+            | "-select_streams" | "-read_intervals" => {
+                if args.next().is_none_or(|v| v.splits) {
+                    return Err(None);
+                }
+            }
+            "-hide_banner" | "-show_format" | "-show_streams" | "-show_chapters"
+            | "-show_frames" | "-show_packets" | "-count_frames" | "-count_packets"
+            | "-sexagesimal" | "-pretty" => {}
+            t if w.is_flag() => return Err(Some(unknown_flag("ffprobe", t))),
+            _ => input(w)?,
         }
     }
     Ok(())
@@ -456,6 +565,29 @@ fn find(args: &[Word]) -> Check {
     Ok(())
 }
 
+/// Whether the tests in front of an action of `find` leave most files out of
+/// it. A `!` or an `-o` outside brackets may well do the opposite.
+pub fn find_filters(tests: &[Word]) -> bool {
+    let mut depth = 0;
+    let mut filters = false;
+    for (i, w) in tests.iter().enumerate() {
+        let value = tests.get(i + 1).map_or("", |v| v.text.as_str());
+        match w.text.as_str() {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            "!" | "-not" => return false,
+            "-o" | "-or" | "," if depth == 0 => return false,
+            "-type" | "-xtype" | "-maxdepth" | "-mindepth" | "-printf" | "-regextype" => {}
+            "-empty" => filters = true,
+            t if t.starts_with("-newer") || FIND_VALUED.contains(&t) => {
+                filters |= value.chars().any(|c| !"*./?".contains(c));
+            }
+            _ => {}
+        }
+    }
+    filters
+}
+
 fn git(args: &[Word]) -> Check {
     let mut args = args;
     loop {
@@ -526,14 +658,33 @@ fn sed(args: &[Word]) -> Check {
 /// as a command or a flag of `s`, and nothing else this does not know.
 fn sed_prints(script: &str) -> Option<()> {
     let mut s = script.chars().peekable();
-    // Up to the delimiter. Seds differ on whether `[/]` ends at the slash.
+    // Up to the delimiter. Seds differ on whether `[/]` ends at the slash, and
+    // a `]` that comes first in a bracket does not close it.
     fn section(s: &mut std::iter::Peekable<std::str::Chars>, end: char) -> Option<()> {
         let mut bracket = false;
         loop {
             match s.next()? {
                 '\\' => _ = s.next()?,
                 c if c == end => return (!bracket).then_some(()),
-                '[' => bracket = true,
+                '[' if bracket => match s.peek() {
+                    // `[:space:]`, closed by its own `:]`.
+                    Some(':') if end != ':' => {
+                        s.next();
+                        while s.next_if(char::is_ascii_lowercase).is_some() {}
+                        if (s.next(), s.next()) != (Some(':'), Some(']')) {
+                            return None;
+                        }
+                    }
+                    Some(':' | '.' | '=') => return None,
+                    _ => {}
+                },
+                '[' => {
+                    bracket = true;
+                    s.next_if_eq(&'^');
+                    if s.peek() == Some(&']') {
+                        return None;
+                    }
+                }
                 ']' => bracket = false,
                 _ => {}
             }
@@ -603,8 +754,9 @@ fn awk(args: &[Word]) -> Check {
     let unsure = || Some("hm cannot tell what this `awk` program does".to_owned());
     let code = program.fixed().ok_or_else(unsure)?;
     // By its text, strings included: `system`, a pipe, `getline`, gawk's `@`,
-    // and a `>` once something has been printed can all reach outside.
-    let hides = ["system", "getline", "@", "\\\n"]
+    // other input files, and a `>` once something has been printed can all
+    // reach outside.
+    let hides = ["system", "getline", "@", "ARGV", "SYMTAB", "\\\n"]
         .iter()
         .any(|s| code.contains(s));
     let pipes = code.replace("||", "").contains('|');
@@ -630,7 +782,17 @@ pub fn reason(table: &[(&str, &str)], name: &str) -> Option<String> {
         .map(|(_, why)| (*why).to_owned())
 }
 
-pub const FETCHERS: &[(&str, &str)] = &[("curl", ""), ("wget", ""), ("aria2c", "")];
+pub const FETCHERS: &[(&str, &str)] = &[
+    ("curl", ""),
+    ("wget", ""),
+    ("aria2c", ""),
+    ("nc", ""),
+    ("ncat", ""),
+    ("netcat", ""),
+    ("socat", ""),
+    ("scp", ""),
+    ("sftp", ""),
+];
 
 /// Programs that run others as another user, root unless told otherwise.
 pub const ROOT: &[(&str, &str)] = &[
@@ -639,6 +801,7 @@ pub const ROOT: &[(&str, &str)] = &[
     ("pkexec", "runs as root"),
     ("run0", "runs as root"),
     ("su", "runs as another user"),
+    ("runuser", "runs as another user"),
 ];
 
 #[rustfmt::skip]
@@ -664,7 +827,29 @@ pub const DANGER: &[(&str, &str)] = &[
     ("insmod", "loads code into the kernel"), ("modprobe", "loads code into the kernel"),
     ("rmmod", "removes code from the kernel"), ("nvram", "changes firmware settings"),
     ("csrutil", "changes system protection"), ("spctl", "changes system protection"),
+    ("init", "restarts or stops the machine"), ("telinit", "restarts or stops the machine"),
+    ("kexec", "starts another kernel"), ("efibootmgr", "changes how the machine starts"),
+    ("nvme", "changes disks"), ("mdadm", "changes disks"), ("dmsetup", "changes disks"),
+    ("asr", "overwrites a disk"), ("chpasswd", "changes a password"),
+    ("adduser", "changes user accounts"), ("deluser", "changes user accounts"),
 ];
+
+/// Programs that are only dangerous with one of these words.
+#[rustfmt::skip]
+const DANGER_WITH: &[(&str, &[&str], &str)] = &[
+    ("systemctl", &["poweroff", "halt"], "shuts the machine down"),
+    ("systemctl", &["reboot", "soft-reboot", "kexec", "rescue", "emergency"], "restarts the machine"),
+    ("machinectl", &["shell"], "runs as root"),
+    ("docker", &["--privileged"], "gives a container control of the machine"),
+    ("podman", &["--privileged"], "gives a container control of the machine"),
+];
+
+pub fn danger_with(name: &str, args: &[Word]) -> Option<String> {
+    DANGER_WITH
+        .iter()
+        .find(|(n, words, _)| *n == name && args.iter().any(|w| words.contains(&w.text.as_str())))
+        .map(|(.., why)| (*why).to_owned())
+}
 
 #[rustfmt::skip]
 const WRITES: &[(&str, &str)] = &[
@@ -715,7 +900,9 @@ pub fn write_reason(name: &str, args: &[Word]) -> Option<String> {
 pub fn recursive(args: &[Word]) -> bool {
     args.iter().any(|w| {
         let t = w.text.as_str();
-        t == "--recursive" || (t.starts_with('-') && !t.starts_with("--") && t.contains(['r', 'R']))
+        // GNU programs take any start of a long option.
+        (t.len() > 2 && "--recursive".starts_with(t))
+            || (t.starts_with('-') && !t.starts_with("--") && t.contains(['r', 'R']))
     })
 }
 
@@ -764,6 +951,7 @@ const WRAPPERS: &[(&str, &str, usize)] = &[
     ("stdbuf", "ioe", 0), ("gstdbuf", "ioe", 0), ("watch", "n", 0), ("caffeinate", "tw", 0),
     ("setsid", "", 0), ("flock", "wE", 1), ("exec", "a", 0), ("coproc", "", 0), ("chroot", "", 1),
     ("strace", "opeP", 0), ("entr", "", 0), ("unbuffer", "", 0), ("systemd-run", "pu", 0),
+    ("busybox", "", 0), ("runuser", "ugGs", 0),
     ("ssh", "BbcDEeFIiJLlmOopQRSWw", 1),
 ];
 

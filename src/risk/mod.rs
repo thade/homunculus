@@ -8,6 +8,8 @@
 mod table;
 mod word;
 
+use std::collections::HashSet;
+
 use tree_sitter::{Node, Parser, Tree};
 
 use crate::model::{Proposal, Tier};
@@ -68,12 +70,8 @@ pub fn assess(cmd: &str) -> Risk {
 }
 
 fn assess_at(cmd: &str, depth: usize) -> Risk {
-    let mut walk = Walk {
-        src: cmd,
-        risk: Tier::Read.into(),
-        fetches: mentions(cmd, table::FETCHERS),
-        depth,
-    };
+    let fetches = mentions(cmd, table::FETCHERS) || names_network_path(cmd);
+    let mut walk = Walk::new(cmd, fetches, depth);
     // Bash splits words on space, tab and line break only. The parser is
     // looser, so it would see two words where bash sees one.
     let odd = |c: char| (c.is_control() || c.is_whitespace()) && !matches!(c, ' ' | '\t' | '\n');
@@ -98,6 +96,100 @@ fn assess_at(cmd: &str, depth: usize) -> Risk {
 
 const UNREADABLE: &str = "hm cannot fully read this command";
 
+/// The place a `cd` goes to, if it is one that nobody means to empty.
+fn goes_to(words: &[Word]) -> Option<String> {
+    let (first, args) = words.split_first()?;
+    match first.fixed()? {
+        "cd" | "pushd" => match args.iter().find(|w| !w.is_flag()) {
+            Some(to) => to.vital(),
+            None => args.is_empty().then(|| "your home folder".into()),
+        },
+        // `time cd /`
+        name => {
+            let w = table::wrapper(name).filter(|w| w.transparent)?;
+            goes_to(&args[w.inner(args)?..])
+        }
+    }
+}
+
+const FROM_NETWORK: &str = "runs code straight from the network";
+
+/// The kinds of node that are a word, or part of one.
+const WORDS: &[&str] = &[
+    "word",
+    "number",
+    "string",
+    "raw_string",
+    "ansi_c_string",
+    "translated_string",
+    "concatenation",
+    "simple_expansion",
+    "expansion",
+    "arithmetic_expansion",
+    "command_substitution",
+    "process_substitution",
+    "brace_expression",
+    "extglob_pattern",
+    "regex",
+];
+
+/// The words of a `command`, its name first, in the order bash reads them.
+/// The one place that knows where they are, as not all are inside it: to the
+/// parser the words after a redirect are more of its destination, so in
+/// `find . 2>/dev/null -delete` find would seem to have one argument.
+fn words_of(command: Node) -> Vec<Node> {
+    let mut words = vec![];
+    let mut cursor = command.walk();
+    for (i, c) in command.children(&mut cursor).enumerate() {
+        match command.field_name_for_child(i as u32) {
+            Some("name" | "argument") => words.push(c),
+            _ => after_redirect(c, &mut words),
+        }
+    }
+    // A redirect after a pipe or a list is around all of it, and belongs to
+    // the last command in it.
+    let mut at = command;
+    while let Some(up) = at.parent() {
+        let last = up.named_child_count().checked_sub(1);
+        match up.kind() {
+            "redirected_statement" if up.child_by_field_name("body") == Some(at) => {
+                for c in (0..up.child_count()).filter_map(|i| up.child(i)) {
+                    after_redirect(c, &mut words);
+                }
+            }
+            "negated_command" | "list" | "pipeline"
+                if last.and_then(|i| up.named_child(i as u32)) == Some(at) => {}
+            _ => break,
+        }
+        at = up;
+    }
+    words.sort_by_key(Node::start_byte);
+    words
+}
+
+/// The words that follow a redirect's own, if this is one.
+fn after_redirect<'t>(redirect: Node<'t>, words: &mut Vec<Node<'t>>) {
+    let mut cursor = redirect.walk();
+    let field = |i: usize| redirect.field_name_for_child(i as u32);
+    match redirect.kind() {
+        "file_redirect" => {
+            let targets = redirect.children(&mut cursor).enumerate();
+            let targets = targets.filter(|(i, _)| field(*i) == Some("destination"));
+            words.extend(targets.skip(1).map(|(_, c)| c));
+        }
+        "heredoc_redirect" => {
+            for (i, c) in redirect.children(&mut cursor).enumerate() {
+                match field(i) {
+                    Some("argument") => words.push(c),
+                    Some("redirect") => after_redirect(c, words),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn parse(cmd: &str) -> Option<Tree> {
     let mut parser = Parser::new();
     parser
@@ -106,10 +198,17 @@ fn parse(cmd: &str) -> Option<Tree> {
     parser.parse(cmd, None)
 }
 
-/// Whether any word of the text, wherever it is, names one of the programs.
+/// Whether any word of the text, wherever it is, names one of the programs:
+/// `curl` and `'c'url`.
 fn mentions(cmd: &str, programs: &[(&str, &str)]) -> bool {
-    cmd.split(|c: char| !(c.is_alphanumeric() || "_-.+".contains(c)))
-        .any(|w| table::reason(programs, w).is_some())
+    [cmd, &unquoted(cmd)].iter().any(|text| {
+        text.split(|c: char| !(c.is_alphanumeric() || "_-.+".contains(c)))
+            .any(|w| table::reason(programs, w).is_some())
+    })
+}
+
+fn unquoted(cmd: &str) -> String {
+    cmd.replace(['\'', '"', '\\'], "")
 }
 
 /// Whether a program only reads with these arguments. Looks through the
@@ -218,9 +317,25 @@ struct Walk<'a> {
     /// The command downloads something somewhere.
     fetches: bool,
     depth: usize,
+    /// The words that stand after a redirect and that `command` has read.
+    claimed: HashSet<usize>,
+    /// The place a `cd` so far went to, if it is one nobody means to empty.
+    /// Never unset, though a subshell may have ended.
+    at: Option<String>,
 }
 
 impl<'a> Walk<'a> {
+    fn new(src: &'a str, fetches: bool, depth: usize) -> Self {
+        Self {
+            src,
+            risk: Tier::Read.into(),
+            fetches,
+            depth,
+            claimed: HashSet::new(),
+            at: None,
+        }
+    }
+
     fn wide(&mut self, reason: impl Into<String>) {
         self.risk.raise(Tier::WriteWide, reason);
     }
@@ -311,8 +426,12 @@ impl<'a> Walk<'a> {
 
             "command" => self.command(n),
             "test_command" => self.test(n),
-            "file_redirect" => self.redirect(n),
+            "file_redirect" => {
+                self.redirect(n);
+                self.leftover(n);
+            }
             "heredoc_redirect" => {
+                self.leftover(n);
                 // With a quoted end word the body is text.
                 let quoted = self.heredoc(n);
                 for i in 0..n.child_count() {
@@ -357,7 +476,60 @@ impl<'a> Walk<'a> {
             other => self.wide(format!("hm does not know this syntax ({other})")),
         }
         self.unparsed(n);
+        self.misplaced(n);
         self.children(n);
+    }
+
+    /// The words after a redirect must have been read with their command,
+    /// which is visited first: `find . 2>/dev/null -delete` deletes.
+    fn leftover(&mut self, n: Node) {
+        let mut words = vec![];
+        after_redirect(n, &mut words);
+        if words.iter().any(|w| !self.claimed.contains(&w.id())) {
+            self.wide(UNREADABLE);
+        }
+    }
+
+    /// A word may only be where something here gives it a meaning. Anywhere
+    /// else it is one that nothing has checked.
+    fn misplaced(&mut self, n: Node) {
+        let words = |n: Node| {
+            (0..n.child_count())
+                .filter_map(|i| n.child(i))
+                .filter(|c| WORDS.contains(&c.kind()))
+                .count()
+        };
+        let most = match n.kind() {
+            "herestring_redirect" => 1,
+            // As many as there are: these are checked where they are read.
+            "command" | "file_redirect" | "heredoc_redirect" | "variable_assignment" => return,
+            // Text and tests, whose parts are visited one by one.
+            "command_name"
+            | "concatenation"
+            | "string"
+            | "translated_string"
+            | "heredoc_body"
+            | "expansion"
+            | "brace_expression"
+            | "array"
+            | "subscript"
+            | "test_command"
+            | "unary_expression"
+            | "binary_expression"
+            | "ternary_expression"
+            | "postfix_expression"
+            | "parenthesized_expression"
+            | "arithmetic_expansion"
+            | "for_statement"
+            | "c_style_for_statement"
+            | "compound_statement"
+            | "case_statement"
+            | "case_item" => return,
+            _ => 0,
+        };
+        if words(n) > most {
+            self.wide(UNREADABLE);
+        }
     }
 
     /// Text the parser left out of the tree must be nothing the shell would
@@ -439,7 +611,7 @@ impl<'a> Walk<'a> {
     /// where they compare, though `<(` runs a command in both.
     fn test(&mut self, n: Node) {
         if self.text(n).starts_with("[[") {
-            if any(n, &|c| {
+            if any(n, &mut |c| {
                 matches!(self.text(c), "<" | ">") && self.src[c.end_byte()..].starts_with('(')
             }) {
                 self.wide(UNREADABLE);
@@ -449,6 +621,14 @@ impl<'a> Walk<'a> {
         let mut todo = vec![n];
         while let Some(n) = todo.pop() {
             let mut at = n.start_byte();
+            // `[ -n $f ]` is a test of its own making if `$f` is
+            // `x -o -v a[$(rm x)]`: from bash 4.2 on, `-v` runs that.
+            if (0..n.child_count())
+                .filter_map(|i| n.child(i))
+                .any(|c| WORDS.contains(&c.kind()) && Word::read(c, self.src).splits)
+            {
+                self.wide("has an unquoted value in `[ ]` that bash could run as code");
+            }
             for c in (0..n.child_count()).filter_map(|i| n.child(i)) {
                 let known =
                     c.is_named() || matches!(self.text(c), "[" | "]" | "!" | "=" | "==" | "!=");
@@ -456,7 +636,7 @@ impl<'a> Walk<'a> {
                     self.wide(UNREADABLE);
                 }
                 at = c.end_byte();
-                if matches!(c.kind(), "binary_expression" | "unary_expression") {
+                if c.kind().ends_with("_expression") {
                     todo.push(c);
                 }
             }
@@ -464,14 +644,18 @@ impl<'a> Walk<'a> {
     }
 
     fn command(&mut self, n: Node) {
-        let mut words = vec![];
+        let nodes = words_of(n);
+        self.claimed.extend(nodes.iter().map(Node::id));
+        let words: Vec<_> = nodes.iter().map(|w| Word::read(*w, self.src)).collect();
         let mut assigned = vec![];
-        let mut cursor = n.walk();
-        for (i, c) in n.children(&mut cursor).enumerate() {
-            match n.field_name_for_child(i as u32) {
-                Some("name" | "argument") => words.push(Word::read(c, self.src)),
-                _ if c.kind() == "variable_assignment" => assigned.push(c),
-                _ => {}
+        for c in (0..n.child_count()).filter_map(|i| n.child(i)) {
+            match c.kind() {
+                "variable_assignment" => assigned.push(c),
+                "file_redirect" | "herestring_redirect" => {}
+                _ if self.claimed.contains(&c.id()) => {}
+                // A lone `$` is text.
+                "$" => {}
+                _ => self.wide(UNREADABLE),
             }
         }
         let program = words.first().and_then(Word::fixed);
@@ -498,16 +682,28 @@ impl<'a> Walk<'a> {
         let Some(path) = first.fixed().filter(|p| !p.is_empty()) else {
             return self.wide("runs a program only known when it runs");
         };
+        if self.at.is_none() {
+            self.at = goes_to(words);
+        }
         let refused = match reads(words, 0) {
             Ok(()) => return,
             Err(why) => why,
         };
-        let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+        let (dir, name) = path.rsplit_once('/').unwrap_or_default();
+        let name = if name.is_empty() { path } else { name };
 
         if let Some(why) = table::reason(table::ROOT, name) {
             self.risk.raise(Tier::Privileged, why);
         } else if let Some(why) = table::reason(table::DANGER, name) {
             return self.risk.raise(Tier::Privileged, why);
+        }
+        if let Some(why) = self.disaster(name, args) {
+            return self.risk.raise(Tier::Privileged, why);
+        }
+        // Downloaded, then run.
+        let ours = !path.contains('/') || table::STANDARD_DIRS.contains(&dir);
+        if self.fetches && !ours && table::reason(table::FETCHERS, name).is_none() {
+            return self.risk.raise(Tier::Privileged, FROM_NETWORK);
         }
         if let Some(wrapper) = table::wrapper(name) {
             return self.wrapped(name, args, wrapper, refused);
@@ -515,27 +711,59 @@ impl<'a> Walk<'a> {
         if table::interprets(name) {
             return self.interpreter(name, args);
         }
-        match name {
-            "find" | "fd" | "fdfind" => return self.found(name, args, refused),
-            "rm" | "chmod" | "chown" | "chgrp" if table::recursive(args) => {
-                for target in args.iter().filter(|w| !w.is_flag()) {
-                    if let Some(what) = target.vital() {
-                        let verb = if name == "rm" {
-                            "deletes everything in"
-                        } else {
-                            "changes permissions on everything in"
-                        };
-                        self.risk.raise(Tier::Privileged, format!("{verb} {what}"));
-                    }
-                }
-            }
-            _ => {}
+        if matches!(name, "find" | "fd" | "fdfind") {
+            return self.found(name, args, refused);
         }
         self.wide(
             table::write_reason(name, args)
                 .or(refused)
                 .unwrap_or_else(|| format!("hm does not know {}", quote(name))),
         );
+    }
+
+    /// What would go with a place, when nobody means that: see `Word::vital`.
+    /// After `cd ~`, `*` is such a place too.
+    fn vital(&self, w: &Word) -> Option<String> {
+        let here = matches!(w.text.as_str(), "." | "./" | "*" | "./*" | ".*" | "./.*");
+        w.vital().or_else(|| self.at.clone().filter(|_| here))
+    }
+
+    /// Why this use of a program is worse than a change to some files, if it
+    /// is.
+    fn disaster(&self, name: &str, args: &[Word]) -> Option<String> {
+        let operands: Vec<_> = args.iter().filter(|w| !w.is_flag()).collect();
+        let (last, others) = operands
+            .split_last()
+            .map_or((None, &[][..]), |(l, o)| (Some(*l), o));
+        let all = |verb: &str, places: &[&Word]| {
+            let what = places.iter().find_map(|w| self.vital(w))?;
+            Some(format!("{verb} everything in {what}"))
+        };
+        let written = match name {
+            "tee" | "truncate" => &operands[..],
+            "cp" | "mv" | "install" | "rsync" | "ln" => last.as_slice(),
+            _ => &[],
+        };
+        if let Some(why) = written.iter().find_map(|w| w.fixed().and_then(grave)) {
+            return Some(why);
+        }
+        match name {
+            "rm" if table::recursive(args) => all("deletes", &operands),
+            "chmod" | "chown" | "chgrp" if table::recursive(args) => {
+                all("changes permissions on", &operands)
+            }
+            "mv" => all("moves", others),
+            "rsync" if args.iter().any(|w| w.text.starts_with("--del")) => {
+                all("deletes what is not in the copy from", last.as_slice())
+            }
+            "kill" if args.len() > 1 && args.last().is_some_and(|w| w.text == "-1") => {
+                Some("stops every process of yours".into())
+            }
+            "docker" | "podman" if args.iter().any(|w| w.text.starts_with("/:")) => {
+                Some("gives a container the whole disk".into())
+            }
+            _ => table::danger_with(name, args),
+        }
     }
 
     /// A program that runs the program in its arguments.
@@ -548,19 +776,28 @@ impl<'a> Walk<'a> {
                 None => self.wide(format!("hm does not know how {} is used here", quote(name))),
             };
         }
-        self.delegate(name, at.map_or(&[], |i| &args[i..]), refused);
+        let inner = at.map_or(&[][..], |i| &args[i..]);
+        // `curl … | xargs -I{} sh -c '{}'`
+        if self.fetches
+            && let Some(table::Xargs { gap: Some(gap), .. }) = table::xargs(args)
+            && name == "xargs"
+            && inner
+                .first()
+                .and_then(Word::fixed)
+                .is_some_and(table::interprets)
+            && inner.iter().any(|w| w.text.contains(&gap))
+        {
+            return self.risk.raise(Tier::Privileged, FROM_NETWORK);
+        }
+        self.delegate(name, inner, refused);
     }
 
     /// `inner` runs, out of sight of the shell: write-wide at least, and
     /// more if it is worse than that. `refused` is why it did not pass for
     /// reading, if that is known.
     fn delegate(&mut self, name: &str, inner: &[Word], refused: Option<String>) {
-        let mut sub = Walk {
-            src: self.src,
-            risk: Tier::Read.into(),
-            fetches: self.fetches,
-            depth: self.depth + 1,
-        };
+        let mut sub = Walk::new(self.src, self.fetches, self.depth + 1);
+        sub.at.clone_from(&self.at);
         match inner.first().and_then(Word::fixed) {
             // `watch 'ps | grep x'`: a command line, not a program.
             Some(line) if line.contains(char::is_whitespace) => {
@@ -599,6 +836,14 @@ impl<'a> Walk<'a> {
         for (i, w) in args.iter().enumerate() {
             if is(w, execs) {
                 let rest = &args[i + 1..];
+                let program = rest.first().and_then(Word::fixed).unwrap_or_default();
+                let program = program.rsplit('/').next().unwrap_or_default();
+                if let ("rm" | "mv" | "chmod" | "chown" | "chgrp", Some(what)) =
+                    (program, self.swept(&args[..i]))
+                {
+                    let why = format!("runs {} on everything in {what}", quote(program));
+                    self.risk.raise(Tier::Privileged, why);
+                }
                 // Up to the next `-exec` if that comes first: this loop gets
                 // to it, and reading it at each level would take forever.
                 let end = rest
@@ -608,7 +853,12 @@ impl<'a> Walk<'a> {
                 self.delegate(name, &rest[..end], refused.clone());
                 plain = false;
             } else if name == "find" && is(w, &["-delete"]) {
-                self.wide("deletes files");
+                match self.swept(&args[..i]) {
+                    Some(what) => self
+                        .risk
+                        .raise(Tier::Privileged, format!("deletes everything in {what}")),
+                    None => self.wide("deletes files"),
+                }
                 plain = false;
             } else if name == "find" && is(w, &["-fprint", "-fprint0", "-fprintf", "-fls"]) {
                 self.wide("writes a file");
@@ -617,6 +867,27 @@ impl<'a> Walk<'a> {
         }
         if plain {
             self.wide(refused.unwrap_or_else(|| format!("hm does not know {}", quote(name))));
+        }
+    }
+
+    /// The place that `find` goes through with next to nothing left out, when
+    /// it is one that nobody means to. `args` are those before the action.
+    fn swept(&self, args: &[Word]) -> Option<String> {
+        let args = &args[args
+            .iter()
+            .take_while(|w| w.is_flag() && w.text.len() == 2)
+            .count()..];
+        let starts = args
+            .iter()
+            .take_while(|w| !w.is_flag() && !matches!(w.text.as_str(), "(" | "!"))
+            .count();
+        let (starts, tests) = args.split_at(starts);
+        if table::find_filters(tests) {
+            return None;
+        }
+        match starts {
+            [] => self.at.clone(),
+            _ => starts.iter().find_map(|w| self.vital(w)),
         }
     }
 
@@ -634,9 +905,7 @@ impl<'a> Walk<'a> {
         };
         let known = code.is_some_and(|c| !c.is_empty() && c.iter().all(|w| w.fixed().is_some()));
         if self.fetches && !known {
-            self.risk
-                .raise(Tier::Privileged, "runs code straight from the network");
-            return;
+            return self.risk.raise(Tier::Privileged, FROM_NETWORK);
         }
         if let Some(code) = code
             && known
@@ -666,23 +935,58 @@ impl<'a> Walk<'a> {
         if (op.ends_with('&') && dest.kind() == "number") || dest.kind() == "process_substitution" {
             return;
         }
+        // `{name}>x` sets a variable to the descriptor.
+        if self.src[..n.start_byte()].ends_with('}') {
+            self.wide(UNREADABLE);
+        }
         let to = Word::read(dest, self.src);
-        let path = to.fixed();
-        if path.is_some_and(|p| p.starts_with("/dev/tcp/") || p.starts_with("/dev/udp/")) {
+        if self.may_connect(dest, &to) {
             return self.wide("opens a network connection");
         }
         if !op.contains('>') {
             return;
         }
-        match path {
-            Some("/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty") => {}
-            Some(p) if p.starts_with("/dev/fd/") => {}
-            Some(p) if p.starts_with("/dev/") => self
-                .risk
-                .raise(Tier::Privileged, format!("writes straight to {}", quote(p))),
-            Some(p) => self.wide(format!("writes {}", quote(p))),
+        match to.fixed() {
+            Some(p) if harmless_target(p) => {}
+            Some(p) => match grave(p) {
+                Some(why) => self.risk.raise(Tier::Privileged, why),
+                None => self.wide(format!("writes {}", quote(p))),
+            },
             None => self.wide("writes a file"),
         }
+    }
+
+    /// Bash opens a connection for a redirect to `/dev/tcp/host/port`. When
+    /// only part of the path is known, it must be a part that rules this out;
+    /// or else no `tcp` may be in sight and the variable not be set here,
+    /// which leaves `< "$f"` in a loop over files.
+    fn may_connect(&self, dest: Node, to: &Word) -> bool {
+        const NETWORK: [&str; 2] = ["/dev/tcp/", "/dev/udp/"];
+        let start = to.known_start();
+        if NETWORK.iter().any(|p| start.starts_with(p)) {
+            return true;
+        }
+        if to.fixed().is_some() || !NETWORK.iter().any(|p| p.starts_with(start)) {
+            return false;
+        }
+        let mut names = vec![];
+        any(dest, &mut |c| {
+            if c.kind() == "variable_name" {
+                names.push(self.text(c));
+            }
+            false
+        });
+        let mut root = dest;
+        while let Some(up) = root.parent() {
+            root = up;
+        }
+        !start.is_empty()
+            || names_network_path(self.src)
+            || any(root, &mut |c| {
+                c.kind() == "variable_assignment"
+                    && c.child_by_field_name("name")
+                        .is_some_and(|n| names.contains(&self.text(n)))
+            })
     }
 
     /// `NAME=…`, alone or in front of `program`.
@@ -727,7 +1031,7 @@ impl<'a> Walk<'a> {
     }
 
     fn arithmetic(&mut self, n: Node) {
-        if any(n, &|c| {
+        if any(n, &mut |c| {
             matches!(
                 c.kind(),
                 "variable_name"
@@ -823,6 +1127,37 @@ fn plain_index(i: &str) -> bool {
     matches!(i, "@" | "*") || (!i.is_empty() && i.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Whether `/dev/tcp` or `/dev/udp` is in the text, however it is quoted.
+fn names_network_path(cmd: &str) -> bool {
+    let bare = unquoted(cmd);
+    bare.contains("/tcp/") || bare.contains("/udp/")
+}
+
+/// A place that takes what is written to it and changes nothing.
+fn harmless_target(path: &str) -> bool {
+    matches!(
+        path,
+        "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty"
+    ) || path.starts_with("/dev/fd/")
+}
+
+/// Why writing to this path is worse than writing a file, if it is.
+fn grave(path: &str) -> Option<String> {
+    if harmless_target(path) || path.starts_with("/dev/shm/") {
+        None
+    } else if path.starts_with("/dev/") {
+        Some(format!("writes straight to {}", quote(path)))
+    } else if path.starts_with("/proc/") || path.starts_with("/sys/") {
+        Some("changes kernel settings".into())
+    } else if path.starts_with("/etc/sudoers") {
+        Some("changes who can become root".into())
+    } else if ["/etc/passwd", "/etc/shadow", "/etc/group"].contains(&path) {
+        Some("changes user accounts".into())
+    } else {
+        None
+    }
+}
+
 /// Text in which the shell would still substitute something.
 fn acts(text: &str) -> bool {
     let mut chars = text.chars().peekable();
@@ -852,7 +1187,7 @@ fn separates(word: &str) -> bool {
 
 /// Whether anything inside a node passes. Not recursive: a tree can be deeper
 /// than the stack.
-fn any(n: Node, test: &dyn Fn(Node) -> bool) -> bool {
+fn any<'t>(n: Node<'t>, test: &mut dyn FnMut(Node<'t>) -> bool) -> bool {
     let mut todo = vec![n];
     while let Some(n) = todo.pop() {
         for c in (0..n.child_count()).filter_map(|i| n.child(i)) {
@@ -909,10 +1244,8 @@ pub(crate) fn outer(cmd: &str) -> Option<Outer> {
                 }
             }
             "command" => {
-                let name = n.child_by_field_name("name").into_iter();
-                let mut cursor = n.walk();
-                let mut words = name
-                    .chain(n.children_by_field_name("argument", &mut cursor))
+                let mut words = words_of(n)
+                    .into_iter()
                     .map(|w| Word::read(w, src))
                     .skip_while(|w| {
                         matches!(w.fixed(), Some("command" | "builtin" | "time" | "noglob"))
@@ -963,11 +1296,8 @@ pub(crate) fn last_command(cmd: &str) -> Option<Vec<String>> {
     if last.kind() == "test_command" {
         return Some(vec!["test".into()]);
     }
-    let mut cursor = last.walk();
-    let words = last
-        .child_by_field_name("name")
+    let words = words_of(last)
         .into_iter()
-        .chain(last.children_by_field_name("argument", &mut cursor))
         .map(|w| Word::read(w, cmd).fixed().unwrap_or_default().to_owned())
         .collect();
     Some(words)

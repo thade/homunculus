@@ -113,10 +113,16 @@ The parser alone sees command names; destructiveness often hides in flags, argum
 - An assignment (`PATH=… ls`, `GIT_PAGER=… git log`) rounds up to write-wide, alone or before a command. Except lower-case names, which programs do not look at but for a few such as `http_proxy`; `IFS` for `read`; and a plain locale or time zone (`LC_ALL=C sort`).
 - A parse error or missing node from tree-sitter rounds up to write-wide, and to privileged if a program from that tier is named anywhere in the text.
 - Syntax is an allowlist too: every kind of node is either known here or rounds up, and so does any text the parser left out of its tree. The parser is looser than bash in places (`[ a & b ]`, `${x#<(cmd)}`, where a here-document ends), and those are checked by hand.
+- Every word is accounted for. It is read as part of a command, a redirect, a test or a value, and one that is left over rounds up. The parser takes the words after a redirect for more of its destination, so `words_of` gathers a command's words from all the places they can be: `find . 2>/dev/null -delete` is a delete.
+- One quoted word can be several: `"$@"` and `"${x[@]}"` count as any number of words.
+- An unquoted value in `[ ]` rounds up. `[ -n $f ]` runs a command when `$f` is `x -o -v a[$(cmd)]`, from bash 4.2 on. `[ -n "$f" ]` is fine.
+- `/dev/tcp/host/port` in a redirect is the network, and so is a path that could turn out to be that.
 - Arithmetic on a variable rounds up: bash evaluates the value as an expression, so `x='a[$(rm x)]'; echo $((x))` runs `rm`. `[[ $x -eq 1 ]]`, `${a[$i]}` and `printf %n` are the same.
 - An argument that could turn out to be an option rounds up, for a program that has options outside its list: `sort *` where a file is called `-ofile`.
-- Damage counts, not only `sudo`: a recursive `rm`, `chmod` or `chown` on `/`, a top-level folder, the home folder, `..` or `"$dir"/*` is privileged. So is running code from the network, however it is reached (`curl | sh`, `bash -c "$(curl …)"`, download then run).
+- Damage counts, not only `sudo`: a recursive `rm`, `chmod` or `chown` on `/`, a top-level folder, the home folder, `..` or `"$dir"/*` is privileged. The same goes for getting there another way (`find ~ -delete`, `cd / && rm -rf *`, `rsync --delete` or `mv` on such a place), unless `find` has a test that leaves most files out, and for writing to a disk, `/proc`, `/sys` or the files that say who may log in or become root. So is running code from the network, however it is reached (`curl | sh`, `bash -c "$(curl …)"`, download then run).
 - Redirections to a file, and `tee`, are writes.
+- Known limit: the tier is about the command and not about the machine it runs on. `git status` runs the programs that a repository's own `.git/config` names, and a pager or an alias of the user's own can do anything.
+- The tests rewrite every command in their lists in ways that mean the same to bash (redirects between the words, quotes, other syntax around it), and none may come out in a lower tier.
 - Unknown commands and unresolvable paths default to write-wide, never read.
 - write-local requires every written path to resolve under cwd after expansion; if any argument cannot be resolved statically, round up. Path resolution is a later milestone; until then there is no write-local tier.
 
