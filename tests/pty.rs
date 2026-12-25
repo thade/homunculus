@@ -22,3 +22,8 @@ fn menu_works_on_a_pty_and_restores_the_terminal() {
 fn the_zsh_hook_acts_in_the_users_shell() {
     passes("zsh_hook.sh");
 }
+
+#[test]
+fn the_bash_hook_acts_in_the_users_shell() {
+    passes("bash_hook.sh");
+}

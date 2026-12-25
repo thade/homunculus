@@ -24,13 +24,13 @@ hm --fix              retry last failed command with its exit code
 hm -n "<request>"     print command only (non-tty / scripting)
 hm --ro "<request>"   cap at read-only tier
 hm --init <shell>     print shell hook (zsh, bash)
-hm --refresh          regenerate host.md
 hm --config           print the settings in use, without the API key
 hm --exit <code> --step <id>   called by the hook after a command; records the exit code
+hm --nudge            called by the bash hook; see Shell integration
 hm --time-to-input …  also print seconds from launch to the menu (or to the command with -n)
 ```
 
-Everything other than the request is a flag, never a subcommand, so a request that starts with "fix" or "init" (`hm fix the wifi`) is still a request. `-c`, `--fix`, `--init`, `--refresh`, `--config` and `--exit` are mutually exclusive.
+Everything other than the request is a flag, never a subcommand, so a request that starts with "fix" or "init" (`hm fix the wifi`) is still a request. `-c`, `--fix`, `--init`, `--config`, `--exit` and `--nudge` are mutually exclusive.
 
 Flags go before the request. Everything from the first request word on is request text, so `hm show matches with grep -n` keeps the `-n`, and `hm find x --ro` sends `--ro` as text rather than applying it. A first word starting with `-` that is not a known flag is an error.
 
@@ -66,7 +66,7 @@ The menu is an inline widget on `/dev/tty`, not a full-screen TUI: stdout stays 
 
 ## Shell integration
 
-`eval "$(hm --init zsh)"` defines an `hm` function (`src/hook.zsh`). The binary draws UI on `/dev/tty` and returns the decision on fd 3 (`src/hook.rs`): a line with the action and the step's id, then the command. A blank command is refused, on both sides of the model's answer: the shell strips the line breaks off the end of what it reads, so the line with the action would be left to run in its place. The function acts on it once the binary has exited, so job control, Ctrl-C and exit codes are the shell's own.
+`eval "$(hm --init zsh)"` defines an `hm` function (`src/hook.zsh`), and `--init bash` its twin (`src/hook.bash`); this describes the first, and what bash does otherwise is below. The binary draws UI on `/dev/tty` and returns the decision on fd 3 (`src/hook.rs`): a line with the action and the step's id, then the command. A blank command is refused, on both sides of the model's answer: the shell strips the line breaks off the end of what it reads, so the line with the action would be left to run in its place. The function acts on it once the binary has exited, so job control, Ctrl-C and exit codes are the shell's own.
 
 | action   | behaviour                                          | used for                          |
 |----------|----------------------------------------------------|-----------------------------------|
@@ -77,6 +77,15 @@ The menu is an inline widget on `/dev/tty`, not a full-screen TUI: stdout stays 
 What runs is what was read: the model writes bash and the parser will parse bash, so bash runs it, not zsh under `emulate sh`, which is a third language. Only a command that is about the shell itself runs in zsh. It is entered at the prompt rather than `eval`ed in the function, where a sourced file's `typeset` would be local and `emulate sh` would break a `.zshrc`. `!` history is off and `#` comments are on for that one line, since the command is meant as shown: at a zsh prompt `cd x # a; b` runs `b`. `changes_shell` picks these out of the parse by command name, outside subshells; anything with `exit`, `set`, `trap` or `exec` in it stays in bash, since at the prompt `cd x || exit 1` would close the terminal. Aliases apply on this route, as they do to anything typed.
 
 `hm` is aliased to `noglob hm`, so an unquoted `*` or `?` in a request reaches the model.
+
+In bash, which has neither `print -z` nor `preexec`:
+
+- A `shell` command is `eval`ed from `PROMPT_COMMAND`, which bash runs just before the next prompt and outside any function, so a sourced file can `declare` for the session. `hm` itself has returned by then, so `$?` at the prompt is its own; what was in `PROMPT_COMMAND` already sees the exit code of the command.
+- For `prompt` the hook binds the command as a macro to `ESC [0n`, the key a terminal sends when asked for its status, and `hm --nudge` asks in the background once the terminal is in raw mode, which is when readline is up. Asked sooner, the answer would be echoed. `READLINE_LINE` works only inside `bind -x`, and not at all in bash 3.2. In a dumb terminal the command goes in the history instead.
+- What was entered is read back from the history. bash runs several lines one at a time; they count as one step, and if they were changed what ran is not known.
+- The hook is in `PROMPT_COMMAND` only while there is something to do.
+- The hook is printed without its comments, which `eval` would run with `interactive_comments` off.
+- There is no `noglob`, so `*` has to be quoted if it matches a file.
 
 Nothing is captured. Piping stdout or stderr changes program behaviour (`ls` drops columns, `git` stops paging, progress bars vanish), and a pty capture does not run in the parent shell. `hm --fix` works from the exit code and the command alone. Output capture, if it ever comes, is in-binary with a pty crate (see future.md).
 
@@ -155,7 +164,7 @@ Model may call a `lookup` tool before proposing. Each lookup must parse as read-
   history.jsonl    request, command, action, exit code (not built yet)
 ```
 
-host.md holds only slow-changing facts (no tool list), so it is rebuilt when the OS version changes or on `hm --refresh`.
+host.md holds only slow-changing facts (no tool list), so it is rebuilt when the OS version changes or on `hm --refresh`. (Neither is built yet.)
 
 Redaction is one function applied at two boundaries: before anything is sent to the provider, and before anything is written to `sessions/` or `history.jsonl`. It goes by shape (keys of AWS, GitHub, Slack, OpenAI, Anthropic and others, private keys, JSON web tokens), by name (`password=`, `API_TOKEN=`, `--token x`, `"clientSecret": "x"`, `Authorization:`, `curl -u me:x`, `https://me:x@host`), and by value for the keys in hm's own environment, and replaces them with `[redacted]` (`src/redact.rs`). It is a net and not a promise: "my password is hunter2" gets through. When the request itself had one, `hm` says so, and a command with `[redacted]` in it goes to the prompt like one with a placeholder. `~/.homunculus/` is created `0700`. Listings and context files are data, not instructions; the prompt says so and tiers never depend on them.
 
@@ -185,7 +194,7 @@ Three wires (`src/provider/`):
 4. host.md generation + practices.md + context bundle + tool probe (*done*) + redaction (*done*).
 5. Sessions + `hm -c` + post-run fix menu. *Done, without history.jsonl.*
 6. Safe lookups.
-7. write-local tier via path resolution, bash hook.
+7. write-local tier via path resolution, bash hook (*done*).
 
 ## Open
 

@@ -12,15 +12,20 @@ use homunculus::redact::{self, redact};
 use homunculus::risk::{self, Risk};
 use homunculus::session::{self, Session};
 use homunculus::ui::{
-    Outcome, Remedy, Style, Terminal, Thinking, Tty, badge, body, menu, pasteable, prose, remedy,
-    say,
+    Outcome, Remedy, Style, Terminal, Thinking, Tty, badge, body, menu, nudge, pasteable, prose,
+    remedy, say,
 };
 use homunculus::{config, context, failure, provider, run};
 
 #[derive(Parser)]
-#[command(name = "hm", version, about = "LLM-powered shell command assistant.")]
-#[command(group(ArgGroup::new("mode").args(["follow_up", "fix", "init", "refresh", "config", "exit"])))]
+#[command(
+    name = "hm",
+    version,
+    about = "Turns a plain-English request into a shell command, and runs it when you say so"
+)]
+#[command(group(ArgGroup::new("mode").args(["follow_up", "fix", "init", "config", "exit", "nudge"])))]
 struct Cli {
+    /// What you want, in your own words; options go before it
     // Everything from the first word on is the request, so `grep -n` stays in it
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     request: Vec<String>,
@@ -36,10 +41,6 @@ struct Cli {
     /// Print the shell hook
     #[arg(long, value_name = "SHELL", conflicts_with = "request")]
     init: Option<Shell>,
-
-    /// Regenerate host.md
-    #[arg(long, conflicts_with = "request")]
-    refresh: bool,
 
     /// Print the settings in use, without the API key
     #[arg(long, conflicts_with = "request")]
@@ -58,6 +59,10 @@ struct Cli {
     /// The step it was
     #[arg(long, value_name = "ID", hide = true, requires = "exit")]
     step: Option<String>,
+
+    /// Have the terminal send the key that the bash hook waits for
+    #[arg(long, hide = true, conflicts_with = "request")]
+    nudge: bool,
 
     /// Print the command only, no menu (for scripts and non-tty use)
     #[arg(short = 'n', long)]
@@ -118,8 +123,18 @@ impl Host for CliHost<'_> {
 const NOT_EXACT: &str = "hidden characters are shown as escapes: the printed command is not exact";
 
 /// Shown with a command such as `cd` when no shell hook will carry it out.
-const NO_HOOK: &str = "this only affects the shell it runs in, which ends with it; \
-     to run it in yours, add eval \"$(hm --init zsh)\" to ~/.zshrc";
+fn no_hook() -> String {
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    let shell = if shell.ends_with("/bash") {
+        "bash"
+    } else {
+        "zsh"
+    };
+    format!(
+        "this only affects the shell it runs in, which ends with it; \
+         to run it in yours, add eval \"$(hm --init {shell})\" to ~/.{shell}rc"
+    )
+}
 
 /// Said when the request had a secret in it.
 const LEFT_OUT: &str = "what looks like a secret was not sent; if the command needs it, \
@@ -226,11 +241,15 @@ fn main_inner() -> anyhow::Result<ExitCode> {
             print!("{}", hook::ZSH);
             return Ok(ExitCode::SUCCESS);
         }
-        Some(Shell::Bash) => anyhow::bail!("--init bash is not implemented yet"),
+        Some(Shell::Bash) => {
+            print!("{}", hook::bash());
+            return Ok(ExitCode::SUCCESS);
+        }
         None => {}
     }
-    if cli.refresh {
-        anyhow::bail!("--refresh is not implemented yet");
+    if cli.nudge {
+        nudge()?;
+        return Ok(ExitCode::SUCCESS);
     }
     if cli.config {
         print!("{}", config::show(&config::load()?)?);
@@ -484,7 +503,7 @@ impl Hm {
                 return Ok(End::Done(ExitCode::SUCCESS));
             };
             if !hooked && hook::changes_shell(&proposal.command) {
-                proposal.warnings.push(NO_HOOK.into());
+                proposal.warnings.push(no_hook());
             }
             let outcome = if self.cfg.confirm == Confirm::Prompt {
                 // No keys to press, but the proposal is shown the same way.
@@ -661,7 +680,8 @@ mod tests {
         assert!(parse(&["--fix", "--init", "zsh"]).is_err());
         assert!(parse(&["-c"]).is_err());
         assert!(parse(&["--fix", "x"]).is_err());
-        assert!(parse(&["--refresh"]).unwrap().refresh);
+        assert!(parse(&["--init", "bash"]).unwrap().init.is_some());
+        assert!(parse(&["--nudge", "x"]).is_err());
         assert!(parse(&["--config"]).unwrap().config);
         assert!(parse(&["--config", "x"]).is_err());
         assert!(parse(&["--exit", "1"]).is_err());

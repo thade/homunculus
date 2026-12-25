@@ -1,56 +1,89 @@
 # homunculus
 
-`hm` turns a plain-English request into a shell command, shows it to you, and runs it when you press Enter.
+`hm` turns a plain-English request into a shell command, shows it to you, and runs it when you say so.
 
 ```
-$ hm "find all videos in this folder"
-  find . -type f \( -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \)
-  ✓ read-only
-  [⏎] run  [r] refine  [?] explain  [c] copy  [Tab] to prompt  [q] quit
+$ hm find all videos in this folder
+ ▌ find . -type f \( -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \)
+ ▌ ✓ read-only
+ ▌
+ ▌ ⏎ run  r refine  ? explain  c copy  ⇥ prompt  q quit
 ```
 
 Follow up on the last command with `hm -c`:
 
 ```
-$ hm -c "convert them all to mp4"
+$ hm -c convert them all to mp4
 ```
 
 If a command fails, `hm` offers to fix it, then or later with `hm --fix`. It does not see what the command printed; tell it with `hm -c "it said …"` if that matters.
 
 ## Status
 
-Early. `hm "<request>"` asks a real model, shows the menu, and runs the command on `y`; refine, explain, copy and quit work, and so do the zsh hook and the risk tiers: Enter runs what only reads, a change needs `y`, and the dangerous ones a typed `yes`. `-c` follows up on the last command in the same terminal, and `--fix` replaces one that failed. See [docs/design.md](docs/design.md).
+Early. It has only been tested on macOS, with zsh and with bash 3.2 (the one macOS comes with) and 5.3. It should build and run on Linux, but nobody has checked.
 
 ## Install
 
+You need [Rust](https://rustup.rs).
+
 ```
-cargo install --path .
+cargo install --locked --git https://github.com/thade/homunculus
+```
+
+Then load the shell hook, for zsh:
+
+```
 echo 'eval "$(hm --init zsh)"' >> ~/.zshrc
 ```
 
-Set `ANTHROPIC_API_KEY`, or see [Providers](#providers). Every request sends the provider the names of the files in the current directory and which common tools are installed; `-c` and `--fix` also send the last few requests and commands from that terminal. What looks like a password or a key is taken out first, but that is a net and not a promise.
+or for bash (on macOS the file is `~/.bash_profile`):
+
+```
+echo 'eval "$(hm --init bash)"' >> ~/.bashrc
+```
+
+Set `ANTHROPIC_API_KEY`, or see [Providers](#providers).
+
+## What is sent
+
+Every request sends the provider what you typed, the path of the current directory and the names of up to 60 files in it, your operating system, and which of some 40 common tools are installed. `-c` and `--fix` also send the last few requests and commands from that terminal, with their exit codes. What a command printed is never sent.
+
+What looks like a password or a key is taken out first. That is a net and not a promise. For full privacy, use a [local model](#providers).
 
 ## How it works
 
-- An LLM proposes the command. You always see it before it runs.
-- Commands are parsed, not trusted. Anything that writes, deletes, or needs `sudo` asks for more than a keypress. The model can add warnings but cannot lower the risk level.
-- Only tools installed on your machine are used. If none fit, `hm` offers the install command instead.
-- With the shell hook (`eval "$(hm --init zsh)"`), `cd` and `export` act on your shell, Tab puts the command on your prompt to edit, and what ran lands in your history.
-- `~/.homunculus/sessions/` holds the last 10 commands of each terminal for `-c`. `session_steps = 0` turns that off.
-- Planned: a generated description of your machine and your own rules, like "use ufw" or "media lives in /mnt/media".
+- An LLM proposes the command. It never runs before you have seen all of it and pressed a key.
+- `hm` parses the command and rates it itself. One that only reads runs on Enter, one that may change something needs `y`, and a dangerous one (`sudo`, deleting your home folder, running code from the network) needs `yes` typed out. What the parser does not know counts as a change. The model can add warnings but cannot lower the rating.
+- The model is told which common tools you have, so that it uses those. It can still get it wrong.
+- With the shell hook, `cd` and `export` act on your shell, Tab puts the command on your prompt to edit, and what ran lands in your history. Without it, commands run in a shell of their own and Tab copies.
+- `~/.homunculus/sessions/` holds the last 10 commands of each terminal for `-c` and `--fix`. The files of closed terminals stay until you delete them. `session_steps = 0` turns this off.
+
+**The rating is a safety net, not a guarantee.** It says what a command may do, and not whether that is what you wanted, and it can have mistakes. Read the command before you run it.
+
+## Usage
+
+```
+hm <request>          propose a command
+hm -c <request>       follow up on the last command
+hm --fix              replace the last command, which failed
+hm -n <request>       print the command only
+hm --ro <request>     read-only commands only
+hm --init <shell>     print the shell hook (zsh or bash)
+hm --config           print the settings in use, without the API key
+```
+
+Options go before the request. Quote a request that has `'`, `*` or `?` in it, or anything else that means something to your shell; with the zsh hook, `*` and `?` are fine as they are.
 
 ## Providers
 
-Anthropic, or anything with an OpenAI-compatible API, including Ollama for local models. Example configs for each are in [examples/](examples/); point `HM_CONFIG` at one to try it. `OPENAI_API_KEY` is sent to OpenAI only; for another server, name the variable that has its key with `api_key_env`. `hm --config` prints the settings in use, but never the API key.
+Anthropic, or anything with an OpenAI-compatible API, including Ollama for local models. Example configs for each are in [examples/](examples/): copy one to `~/.homunculus/config.toml`, or point `HM_CONFIG` at one to try it. `OPENAI_API_KEY` is sent to OpenAI only; for another server, name the variable that has its key with `api_key_env`.
 
-## Planned CLI
+## More
 
-```
-hm "<request>"        propose a command
-hm -c "<request>"     follow-up on the last command
-hm --fix              replace the last failed command
-hm -n "<request>"     print the command only
-hm --ro "<request>"   read-only commands only
-hm --init <shell>     print the shell hook (zsh, bash)
-hm --config           print the settings in use, without the API key
-```
+- [docs/design.md](docs/design.md): how it is built and why, with what is planned
+- [docs/data_model.md](docs/data_model.md): settings and files
+- [evals/](evals/README.md): the test requests for prompts and models
+
+## Licence
+
+[MIT](LICENSE)

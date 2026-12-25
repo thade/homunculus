@@ -152,6 +152,35 @@ impl Terminal for Tty {
     }
 }
 
+/// Waits until the line editor of the shell is up, then asks the terminal
+/// for its status. It answers with a key, which the bash hook has made stand
+/// for a command. Any sooner and the answer would be echoed at the prompt.
+pub fn nudge() -> io::Result<()> {
+    const LONGEST: Duration = Duration::from_secs(10);
+    let mut tty = File::options().read(true).write(true).open("/dev/tty")?;
+    // SAFETY: SIG_IGN installs no handler. In the background, where this
+    // runs, `stty tostop` would have writing stop it.
+    unsafe { libc::signal(libc::SIGTTOU, libc::SIG_IGN) };
+    let started = std::time::Instant::now();
+    while started.elapsed() < LONGEST {
+        // SAFETY: all zeroes is a value of this plain struct, and tcgetattr
+        // writes to the one it is given.
+        let (r, mode) = unsafe {
+            let mut mode: libc::termios = std::mem::zeroed();
+            (libc::tcgetattr(tty.as_raw_fd(), &mut mode), mode)
+        };
+        if r != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // A line editor takes keys as they come, and not by the line.
+        if mode.c_lflag & libc::ICANON == 0 {
+            return tty.write_all(b"\x1b[5n");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

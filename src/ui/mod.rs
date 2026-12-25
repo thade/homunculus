@@ -9,4 +9,4 @@ pub use menu::{
     Key, Outcome, Remedy, Style, Terminal, Thinking, badge, body, explain, menu, note, pasteable,
     prose, remedy, render, say,
 };
-pub use tty::Tty;
+pub use tty::{Tty, nudge};

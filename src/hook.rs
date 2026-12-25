@@ -1,5 +1,5 @@
-//! The shell hook's side of the binary. The function in `hook.zsh` runs hm
-//! with a pipe on a file descriptor and names it in `HM_HOOK_FD`; the decision
+//! The shell hook's side of the binary. The function in `hook.zsh` or
+//! `hook.bash` runs hm with a pipe on a file descriptor and names it in `HM_HOOK_FD`; the decision
 //! goes there instead of being acted on here, so the command runs in the
 //! user's own shell session and lands in its history.
 
@@ -11,6 +11,16 @@ use crate::risk;
 
 /// What `hm --init zsh` prints.
 pub const ZSH: &str = include_str!("hook.zsh");
+
+/// What `hm --init bash` prints: without the comments, which `eval` takes for
+/// commands in a shell that has `interactive_comments` off.
+pub fn bash() -> String {
+    include_str!("hook.bash")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .flat_map(|line| [line, "\n"])
+        .collect()
+}
 
 /// What the shell is to do with a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
