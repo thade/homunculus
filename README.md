@@ -20,7 +20,7 @@ If a command fails, `hm` offers to fix it, then or later with `hm --fix`. It doe
 
 ## Status
 
-Early. It has only been tested on macOS, with zsh and with bash 3.2 (the one macOS comes with) and 5.3. It should build and run on Linux, but nobody has checked.
+Early. It is used daily on macOS with zsh. The tests, which drive the menu and both shell hooks in a terminal, also pass on Linux (Ubuntu) and with bash, from the 3.2 that macOS comes with to 5.3, but nobody has used it there day to day yet.
 
 ## Install
 
