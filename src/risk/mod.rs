@@ -57,7 +57,7 @@ const MAX_DEPTH: usize = 200;
 /// without filling in `<a>`.
 pub fn of(p: &Proposal) -> Risk {
     let filled = assess(&filled(p));
-    let mut risk = assess(&fill(&p.command, &p.placeholders, true, "x"));
+    let mut risk = assess(&fill(p, true, "x"));
     if risk.tier <= filled.tier {
         return filled;
     }
@@ -69,31 +69,26 @@ pub fn of(p: &Proposal) -> Risk {
 
 /// The command with its gaps filled in with something harmless.
 pub fn filled(p: &Proposal) -> String {
-    fill(&p.command, &p.placeholders, false, "x")
+    fill(p, false, "x")
 }
 
 /// The command with `word` in place of each gap; with `harmless`, only of
 /// those that cannot do anything if they are left as they are.
-fn fill(cmd: &str, gaps: &[String], harmless: bool, word: &str) -> String {
-    let plain = |c: char| c.is_alphanumeric() || " _-./".contains(c);
-    gaps.iter()
-        .map(|name| name.trim_matches(['<', '>']))
-        .filter(|name| name.chars().all(plain))
-        .fold(cmd.to_owned(), |cmd, name| {
-            let gap = format!("<{name}>");
-            let mut out = String::new();
-            let mut rest = cmd.as_str();
-            while let Some((before, after)) = rest.split_once(&gap) {
-                let word = if harmless && !ends_command(after) {
-                    &gap
-                } else {
-                    word
-                };
-                out.extend([before, word]);
-                rest = after;
-            }
-            out + rest
-        })
+fn fill(p: &Proposal, harmless: bool, word: &str) -> String {
+    p.gaps().fold(p.command.clone(), |cmd, gap| {
+        let mut out = String::new();
+        let mut rest = cmd.as_str();
+        while let Some((before, after)) = rest.split_once(&gap) {
+            let word = if harmless && !ends_command(after) {
+                &gap
+            } else {
+                word
+            };
+            out.extend([before, word]);
+            rest = after;
+        }
+        out + rest
+    })
 }
 
 /// Whether nothing for a `>` to write to follows it. That is an error to a

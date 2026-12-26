@@ -5,6 +5,7 @@
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::os::fd::{FromRawFd, RawFd};
 
 use crate::installed;
@@ -59,6 +60,9 @@ impl Action {
 pub struct Hook {
     out: File,
     pub zsh: bool,
+    /// It can be told where a gap is. One from before that, in a shell that is
+    /// still open, takes the first line to be only the action and the step.
+    gaps: bool,
 }
 
 /// Prompt reports also name the shell, but have no decision pipe. Assume
@@ -85,6 +89,7 @@ impl Hook {
             Some(Self {
                 out: File::from_raw_fd(fd),
                 zsh: is_zsh(),
+                gaps: std::env::var_os("HM_HOOK_GAPS").is_some(),
             })
         }
     }
@@ -92,7 +97,18 @@ impl Hook {
     /// Hands the command over. The shell acts on it once hm has exited, and
     /// reports how `step` ended if there is one.
     pub fn send(mut self, action: Action, step: Option<&str>, cmd: &str) -> io::Result<()> {
-        write_decision(&mut self.out, action, step, cmd)
+        write_decision(&mut self.out, action, None, step, cmd)
+    }
+
+    /// Leaves it at the prompt, with the cursor at `gap` if there is one.
+    pub fn leave(
+        mut self,
+        gap: Option<Range<usize>>,
+        step: Option<&str>,
+        cmd: &str,
+    ) -> io::Result<()> {
+        let gap = gap.filter(|_| self.gaps);
+        write_decision(&mut self.out, Action::Prompt, gap, step, cmd)
     }
 }
 
@@ -108,10 +124,11 @@ pub fn cannot_run(cmd: &str) -> Option<&'static str> {
 }
 
 /// A line with the action and the step, then the command as it is, line
-/// breaks included.
+/// breaks included. The action has the ends of the gap after it: `prompt:5:10`.
 fn write_decision(
     out: &mut dyn Write,
     action: Action,
+    gap: Option<Range<usize>>,
     step: Option<&str>,
     cmd: &str,
 ) -> io::Result<()> {
@@ -119,7 +136,9 @@ fn write_decision(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
     let step = step.map(|s| format!(" {s}")).unwrap_or_default();
-    write!(out, "{}{step}\n{cmd}", action.name())
+    let gap = gap.map(|g| format!(":{}:{}", g.start, g.end));
+    let gap = gap.unwrap_or_default();
+    write!(out, "{}{gap}{step}\n{cmd}", action.name())
 }
 
 /// Commands whose effect is on the shell that runs them, or that read
@@ -416,7 +435,8 @@ mod tests {
     fn a_decision_is_the_action_then_the_exact_command() {
         let sent = |action, cmd: &str| {
             let mut out = Vec::new();
-            write_decision(&mut out, action, None, cmd).map(|()| String::from_utf8(out).unwrap())
+            write_decision(&mut out, action, None, None, cmd)
+                .map(|()| String::from_utf8(out).unwrap())
         };
         assert_eq!(
             sent(Action::Run, "for f in *; do\n  echo \"$f\"\ndone").unwrap(),
@@ -433,7 +453,17 @@ mod tests {
             assert!(sent(Action::Prompt, blank).is_err(), "{blank:?}");
         }
         let mut out = Vec::new();
-        write_decision(&mut out, Action::Run, Some("5f"), "ls").unwrap();
+        write_decision(&mut out, Action::Run, None, Some("5f"), "ls").unwrap();
         assert_eq!(out, b"run 5f\nls");
+        out.clear();
+        write_decision(
+            &mut out,
+            Action::Prompt,
+            Some(5..10),
+            Some("5f"),
+            "kill <pid>",
+        )
+        .unwrap();
+        assert_eq!(out, b"prompt:5:10 5f\nkill <pid>");
     }
 }

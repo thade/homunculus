@@ -32,8 +32,9 @@ function hm {
         _hm_leave "$_hm_cmd" "$_hm_step" accept
         return $_hm_code
         ;;
-      prompt)
-        _hm_leave "$_hm_cmd" "$_hm_step"
+      # With `:5:10` after it that is where the first gap to fill in is.
+      prompt | prompt:*)
+        _hm_leave "$_hm_cmd" "$_hm_step" '' "${${_hm_act%% *}#prompt}"
         return $_hm_code
         ;;
       *)
@@ -48,7 +49,7 @@ function hm {
 # Runs the binary and sets _hm_out and _hm_code of the function above.
 function _hm_ask {
   # stdout stays the caller's, so `hm -n … | …` works.
-  { _hm_out=$(HM_HOOK_FD=3 HM_HOOK_SHELL=zsh HM_SESSION=$_hm_session HM_NAMES_FD=5 command hm "$@" 3>&1 1>&4 4>&- 5< <(_hm_names)) } 4>&1
+  { _hm_out=$(HM_HOOK_FD=3 HM_HOOK_SHELL=zsh HM_SESSION=$_hm_session HM_NAMES_FD=5 HM_HOOK_GAPS=1 command hm "$@" 3>&1 1>&4 4>&- 5< <(_hm_names)) } 4>&1
   _hm_code=$?
 }
 
@@ -81,7 +82,7 @@ function _hm_ended {
 # Leaves a command at the next prompt; with `accept`, enters it there too.
 function _hm_leave {
   print -rz -- "$1"
-  typeset -g _hm_left=$2 _hm_accept=$3 _hm_banghist= _hm_comments=
+  typeset -g _hm_left=$2 _hm_accept=$3 _hm_gap=$4 _hm_banghist= _hm_comments=
   # The command is meant as it was shown, so a `!` in it is not history. zsh
   # looks at the option before the line editor starts, so it goes off now and
   # comes back once the line is up.
@@ -107,6 +108,35 @@ function _hm_line_init {
   add-zsh-hook preexec _hm_entered
   add-zsh-hook precmd _hm_done
   [[ -z $_hm_accept || -z $BUFFER ]] || zle .accept-line
+  [[ -z $_hm_gap ]] || _hm_to_gap ${(s.:.)_hm_gap}
+}
+
+# Selects a gap: the cursor is after it, and what is typed takes its place.
+function _hm_to_gap {
+  emulate -L zsh
+  # In a locale without UTF-8 it may be elsewhere.
+  [[ $BUFFER[$1+1] == '<' && $BUFFER[$2] == '>' ]] || return 0
+  typeset -ga _hm_parts=("$BUFFER[1,$1]" "$BUFFER[$1+1,$2]" "$BUFFER[$2+1,-1]")
+  MARK=$1 CURSOR=$2 REGION_ACTIVE=1
+  add-zle-hook-widget line-pre-redraw _hm_in_gap
+}
+
+# After each key, until one has done something. zsh inserts next to what is
+# selected and not in place of it, so the gap is taken out here.
+function _hm_in_gap {
+  emulate -L zsh
+  local before=$_hm_parts[1] gap=$_hm_parts[2] after=$_hm_parts[3] new
+  local -i from=$#before to=$(($#before + $#gap))
+  [[ $BUFFER != "$before$gap$after" || $CURSOR != $to ]] || return 0
+  add-zle-hook-widget -d line-pre-redraw _hm_in_gap
+  REGION_ACTIVE=0
+  if [[ $BUFFER == "$before$gap"?*"$after" && $CURSOR == $(($#BUFFER - $#after)) ]]; then
+    new=$BUFFER[$to+1,$CURSOR]
+  elif [[ $BUFFER != "$before${gap%?}$after" ]]; then
+    return 0
+  fi
+  BUFFER=$before$new$after
+  CURSOR=$(($from + $#new))
 }
 
 # The line has been read and is about to run: what is in it is what counts,

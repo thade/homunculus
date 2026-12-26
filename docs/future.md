@@ -8,8 +8,6 @@ Postponed on purpose. Most of it is a table row, a prompt rule, or a small featu
 
 ## Risk tier table contents
 
-- zsh global and suffix aliases (`$galiases`, `$saliases`) passed by the hook so the "global alias is opaque" rule can fire.
-- Alias and function lists streamed over stdin and cached by hash; oh-my-zsh lists approach `ARG_MAX` as argv.
 - write-local via symlinks: `realpath` the parent directory at tier time.
 - Track the rate of `y` confirmations from history as a sign the badge has become noise.
 
@@ -21,6 +19,7 @@ Postponed on purpose. Most of it is a table row, a prompt rule, or a small featu
 
 ## Shell integration
 
+- A key that goes on to the next gap. Tab completes, so it would have to be another one.
 - `[p] preview` in the menu: a dry run is a per-program table (`rsync -n`, `rm` → `ls`).
 - fish. The hook evals bash syntax in the user's shell, and fish cannot (`for … do … done`, `$(…)`, `${f%.*}`, `2>&1`). Running through `bash -c` loses `cd`, `export` and history; asking the model for fish syntax defeats the bash parser. Dropped until there is a plan.
 

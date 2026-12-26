@@ -95,4 +95,6 @@ find . -type f -iname '*.mkv'
 
 After `run` the function calls `hm --exit <code> --step <id>` with the same descriptor open, and hm may answer with another decision, a fix for what failed. After `shell` and `prompt` the call comes once the line has been entered and has ended, with that line in `HM_RAN` and no descriptor. `HM_SESSION` holds the session id on every call; without it hm keeps no steps and leaves the id out of the first line, which is what a hook from before sessions expects.
 
+With `HM_HOOK_GAPS=1` the hook says that it knows `prompt:5:10`, for a command left at the prompt: where the first gap to fill in begins and ends, counted in characters. The hook leaves the cursor at the end of the line if there are no `<` and `>` there.
+
 `HM_NAMES_FD=5` is a descriptor to read the shell's aliases and functions from. Every entry ends with a NUL and starts with a letter: `a` an alias as `name=value`, `g` and `s` the name of a global and a suffix alias of zsh, `f` a function. bash has them as two lists instead, `F` with a function on each line and `A` as `alias -p` prints it. The last entry is `.`; without it hm takes the list to be cut off and uses none of it. None of this is kept.

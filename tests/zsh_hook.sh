@@ -38,10 +38,13 @@ proposal SLOW {echo slow=$((80+8)); sleep 1; exit 4}
 proposal ASK {ls | grep nothing-like-it}
 proposal BADCD {cd /nonexistent}
 proposal BLANK "\n"
+proposal GAP {echo "é[<file name>]" <n>}
 proposal ALIAS {hmhi there}
 proposal OWN {hmhi x && hmfn 40}
 proposal NOTOWN {hm-no-such x}
 proposal TRAP {echo up=$((70+7)); sleep 5}
+# The model names the gaps in any order, with and without the brackets.
+set env(GAP) {{"command":"echo \"a=<file name>\" '<n>' end","explanation":"","warnings":["drawn"],"placeholders":["<n>","file name"]}}
 # A file whose `typeset` must reach the session.
 set env(HM_SRC) [exec mktemp]
 # A home of its own: hm writes down what ran.
@@ -163,6 +166,40 @@ send "1\r"
 need "wow!tab=551"
 need "ready> "
 last {"action":"prompt"} {"executed":"echo \"wow!tab\"=$((50+5))1"} {"exit_code":0} {"tier":"read"}
+
+# The first gap is selected there. What is typed takes its place, also if it
+# comes with the Enter, and so does what is pasted.
+foreach {keys got} {
+    "4" "a=4" "42" "a=42" "\1777" "a=7" "\033\[200~x y\033\[201~" "a=x y"
+    "\033\[DX" "a=<file nameX>" "\027\0278" "8"
+} {
+    hm GAP \r
+    need "'<n>' end"
+    sleep 0.3
+    send "$keys\r"
+    need "ready> "
+    last "\"executed\":\"echo \\\"$got\\\" '<n>' end\"" {"exit_code":0}
+}
+# Past the first key it is a line like any other.
+hm GAP "\t"
+need "'<n>' end"
+sleep 0.3
+send "4"
+sleep 0.2
+send "\0055\r"
+need "ready> "
+last {"executed":"echo \"a=4\" '<n>' end5"}
+# An older hook is not told where it is.
+send "HM_FAKE_PROPOSAL=\$GAP HM_SESSION=1-old-1 HM_HOOK_FD=3 HM_HOOK_SHELL=zsh command hm x 3>\$HOME/old\r"
+need "quit"
+send "\t"
+need "ready> "
+send "head -n 1 \$HOME/old | tr a-z A-Z\r"
+expect {
+    -re {PROMPT [0-9A-F]+\r} {}
+    timeout { puts "\nzsh_hook.sh: an older hook got more than it knows"; exit 1 }
+}
+need "ready> "
 
 # Given up at the prompt, or changed for something else: not known to have
 # run, so there is nothing to follow up on.

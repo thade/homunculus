@@ -42,6 +42,8 @@ proposal ALIAS {hmhi there}
 proposal OWN {hmhi x && hmfn 40}
 proposal NOTOWN {hm-no-such x}
 proposal TRAP {echo up=$((70+7)); sleep 5}
+# The model names the gaps in any order, with and without the brackets.
+set env(GAP) {{"command":"echo \"a=<file name>\" '<n>' end","explanation":"","warnings":["drawn"],"placeholders":["<n>","file name"]}}
 # A file whose `declare` must reach the session.
 set env(HM_SRC) [exec mktemp]
 # A home of its own: hm writes down what ran.
@@ -169,6 +171,24 @@ need {a\b c"d e 61}
 need "ready> "
 send "set -o emacs\r"
 need "ready> "
+
+# The cursor is after the first gap, in both modes.
+foreach mode {vi emacs} {
+    send "set -o $mode\r"
+    need "ready> "
+    tab GAP
+    need "'<n>' end"
+    sleep 0.3
+    send "X\r"
+    need "ready> "
+    last {"executed":"echo \"a=<file name>X\" '<n>' end"} {"exit_code":0}
+}
+tab GAP
+need "'<n>' end"
+sleep 0.3
+send "\177\177\177\177\177\177\177\177\177\177\1777\r"
+need "ready> "
+last {"executed":"echo \"a=7\" '<n>' end"}
 
 # Given up at the prompt, or changed for something else: not known to have
 # run, so there is nothing to follow up on.

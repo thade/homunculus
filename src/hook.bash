@@ -29,8 +29,10 @@ function hm {
         command bash -c "$_hm_cmd"
         _hm_ended $?
         ;;
-      shell | prompt)
-        _hm_leave "${_hm_act%% *}" "$_hm_cmd" "$_hm_step"
+      # With `:5:10` after it that is where the first gap to fill in is.
+      shell | prompt | prompt:*)
+        _hm_act=${_hm_act%% *}
+        _hm_leave "${_hm_act%%:*}" "$_hm_cmd" "$_hm_step" "${_hm_act#"${_hm_act%%:*}"}"
         return $_hm_code
         ;;
       *)
@@ -45,7 +47,7 @@ function hm {
 # Runs the binary and sets _hm_out and _hm_code of the function above.
 function _hm_ask {
   # stdout stays the caller's, so `hm -n … | …` works.
-  { _hm_out=$(HM_HOOK_FD=3 HM_HOOK_SHELL=bash HM_SESSION=$_hm_session HM_NAMES_FD=5 command hm "$@" 3>&1 1>&4 4>&- 5< <(_hm_names)); } 4>&1
+  { _hm_out=$(HM_HOOK_FD=3 HM_HOOK_SHELL=bash HM_SESSION=$_hm_session HM_NAMES_FD=5 HM_HOOK_GAPS=1 command hm "$@" 3>&1 1>&4 4>&- 5< <(_hm_names)); } 4>&1
   _hm_code=$?
 }
 
@@ -94,7 +96,7 @@ _hm_hook='_hm_before || eval "$_hm_left"; _hm_after'
 # Leaves a command for the next prompt: `shell` runs it there, and `prompt`
 # puts it on the line to be edited.
 function _hm_leave {
-  _hm_next=$1 _hm_left=$2 _hm_left_step=$3
+  _hm_next=$1 _hm_left=$2 _hm_left_step=$3 _hm_gap=$4
   # The command is meant as it was shown, so a `!` in it is not history and a
   # `#` starts a comment, whatever the options say.
   if [[ $- == *H* ]]; then
@@ -116,7 +118,7 @@ function _hm_before {
     prompt)
       _hm_next=entered
       _hm_last=$(_hm_newest)
-      _hm_fill "$_hm_left"
+      _hm_fill "$_hm_left" "${_hm_gap##*:}"
       ;;
     entered)
       # The line was entered and has ended, or was given up and is not in the
@@ -217,6 +219,11 @@ function _hm_fill {
       *) keys+=$c ;;
     esac
   done
+  # Back to the end of the gap, if it is where hm says: in a locale without
+  # UTF-8 it may be elsewhere.
+  if [[ -n $2 && ${1:$2-1:1} == '>' ]]; then
+    for ((i = ${#1}; i > $2; i--)); do keys+='\C-^\C-b'; done
+  fi
   _hm_bind "$keys"
   (command hm --nudge </dev/null >/dev/null 2>&1 &)
 }
@@ -225,4 +232,8 @@ function _hm_bind {
   [[ -o emacs || -o vi ]] || return 0
   bind -m emacs "\"\\e[0n\": \"$1\""
   bind -m vi-insert "\"\\e[0n\": \"$1\""
+  # The left arrow, whatever that is bound to. Without an Escape, which older
+  # versions take for the key in vi mode when it comes from here.
+  bind -m emacs '"\C-^\C-b": backward-char'
+  bind -m vi-insert '"\C-^\C-b": backward-char'
 }

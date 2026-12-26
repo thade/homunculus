@@ -72,7 +72,7 @@ impl Search {
     fn of(p: &Proposal) -> Self {
         let mut search = Self::default();
         // A variable: what is in a gap is not known either.
-        search.code(&fill(&p.command, &p.placeholders, false, "$x"));
+        search.code(&fill(p, false, "$x"));
         search
     }
 

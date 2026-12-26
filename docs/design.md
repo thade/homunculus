@@ -61,7 +61,7 @@ When a command fails, a menu offers `f` to ask the model for another, Tab to put
 
 Loops over files always redirect stdin (`</dev/null`) so tools like ffmpeg cannot consume the list. This is a rule in the prompt, not left to the model.
 
-A command with a gap to fill in (`ssh <host>`) never runs from the menu: Enter puts it at the prompt, as Tab does. The cursor is left at the end of the line.
+A command with a gap to fill in (`ssh <host>`) never runs from the menu: Enter puts it at the prompt, as Tab does. The cursor is then right after the first gap. In zsh the gap is also selected, and what is typed or pasted takes its place; zsh itself would insert next to it, so the hook takes the gap out after the first key (`_hm_in_gap`). bash cannot do that, and the gap has to be deleted there. The gap stays on the line until then: without it `rm -rf <dir>/` would be `rm -rf /`. Further gaps are left as they are.
 
 The menu is skipped when there is no terminal (print only). With `confirm = "prompt"`, read-only commands go straight to the prompt, shown in full; anything riskier still asks in the menu before going to the prompt.
 
@@ -206,7 +206,7 @@ Three wires (`src/provider/`):
 0. Eval corpus: requests with expected command shape and expected risk tier, runnable against any provider. Doubles as the parser's test suite and is the only way to tell whether a prompt or model change made things worse. *Done: 40 requests in [evals/](../evals/README.md), checked by pattern and tier and never run.*
 1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start. *Done.*
 2. Risk tiers via parser: command table, indirection rounds up, no write-local yet. *Done.*
-3. zsh hook: bash for ordinary commands, the prompt for ones that change the shell, prompt handoff, history. *Done; the cursor does not go to a placeholder yet.*
+3. zsh hook: bash for ordinary commands, the prompt for ones that change the shell, prompt handoff, history. *Done.*
 4. host.md generation + practices.md. Context bundle, tool probe and redaction are *done*, the bundle without git and disk.
 5. Sessions + `hm -c` + post-run fix menu. *Done, without history.jsonl.*
 6. Safe lookups.

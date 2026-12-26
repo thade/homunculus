@@ -1,6 +1,7 @@
 //! Core types shared by the CLI, the provider, the parser and the session store.
 //! See docs/data_model.md.
 
+use std::ops::Range;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,28 @@ pub struct Proposal {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub placeholders: Vec<String>,
+}
+
+impl Proposal {
+    /// The gaps as they stand in the command, `<file>`, whichever way the
+    /// model named them. Not a name with something in it that the shell or a
+    /// regex would make more of.
+    pub fn gaps(&self) -> impl Iterator<Item = String> {
+        let plain = |c: char| c.is_alphanumeric() || " _-./@:".contains(c);
+        let names = self.placeholders.iter();
+        names
+            .map(|name| name.trim_matches(['<', '>']))
+            .filter(move |name| name.chars().all(plain))
+            .map(|name| format!("<{name}>"))
+    }
+
+    /// Where the first gap is, counted in characters as shells do.
+    pub fn first_gap(&self) -> Option<Range<usize>> {
+        let cmd = &self.command;
+        let (at, gap) = self.gaps().filter_map(|g| Some((cmd.find(&g)?, g))).min()?;
+        let from = cmd[..at].chars().count();
+        Some(from..from + gap.chars().count())
+    }
 }
 
 /// Risk tier, decided by the parser. Variants are in increasing order of risk,
@@ -128,5 +151,25 @@ mod tests {
             serde_json::to_string(&Tier::WriteLocal).unwrap(),
             "\"write-local\""
         );
+    }
+
+    #[test]
+    fn the_first_gap_is_the_first_on_the_line() {
+        let at = |command: &str, gaps: &[&str]| {
+            let p = Proposal {
+                command: command.into(),
+                explanation: String::new(),
+                warnings: vec![],
+                placeholders: gaps.iter().map(|g| (*g).into()).collect(),
+            };
+            p.first_gap().map(|r| (r.start, r.end))
+        };
+        assert_eq!(at("scp <file> <host>:", &["host", "file"]), Some((4, 10)));
+        assert_eq!(at("kill <pid>", &["<pid>"]), Some((5, 10)));
+        assert_eq!(at("echo é😀 '<a b>'", &["a b"]), Some((9, 14)));
+        assert_eq!(at("ssh <user@host>", &["user@host"]), Some((4, 15)));
+        assert_eq!(at("sort <in", &["in"]), None);
+        assert_eq!(at("sort <a|b>", &["a|b"]), None);
+        assert_eq!(at("ls", &[]), None);
     }
 }

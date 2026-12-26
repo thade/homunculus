@@ -1,4 +1,5 @@
 use std::io::{self, IsTerminal, Write};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -522,7 +523,7 @@ impl Hm {
                     name: step.request.clone(),
                     after: None,
                 };
-                self.leave_at_prompt(&ask, cmd, step.tier)?;
+                self.leave_at_prompt(&ask, cmd, None, step.tier)?;
                 Ok(None)
             }
             Remedy::Nothing => Ok(None),
@@ -603,7 +604,7 @@ impl Hm {
             match outcome {
                 Outcome::Run(cmd) => return self.run(ask, &cmd, risk.tier, to),
                 Outcome::Prompt(cmd) => {
-                    self.leave_at_prompt(ask, &cmd, risk.tier)?;
+                    self.leave_at_prompt(ask, &cmd, proposal.first_gap(), risk.tier)?;
                     return Ok(End::Done(ExitCode::SUCCESS));
                 }
                 Outcome::Copy(cmd) => {
@@ -672,12 +673,18 @@ impl Hm {
 
     /// At the prompt with a hook, else on the clipboard. Either way the user
     /// may change it, so what ran is not known yet.
-    fn leave_at_prompt(&mut self, ask: &Ask, cmd: &str, tier: Tier) -> anyhow::Result<()> {
+    fn leave_at_prompt(
+        &mut self,
+        ask: &Ask,
+        cmd: &str,
+        gap: Option<Range<usize>>,
+        tier: Tier,
+    ) -> anyhow::Result<()> {
         let Some(hook) = self.hook.take() else {
             return self.copy(ask, cmd, tier);
         };
         let id = self.keep(ask, cmd, None, model::Action::Prompt, tier);
-        hook.send(Action::Prompt, id.as_deref(), cmd)?;
+        hook.leave(gap, id.as_deref(), cmd)?;
         Ok(())
     }
 
