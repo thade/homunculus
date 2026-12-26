@@ -2,13 +2,9 @@
 
 `hm` turns a plain-English request into a shell command, shows it to you, and runs it when you say so.
 
-![hm find all videos in this folder. find . -type f \\( -iname '\*.mkv' -o -iname '\*.avi' -o -iname '\*.mov' \\) is rated read-only. Keys: Enter run, r refine, ? explain, c copy, Tab prompt, q quit.](docs/menu.svg)
+![hm what is using port 3000: lsof -nP -iTCP:3000 -sTCP:LISTEN, rated read-only, runs on Enter. Then hm -c kill it: kill $(lsof -nP -iTCP:3000 -sTCP:LISTEN -t), rated write-wide because it stops processes, with a warning, runs on y.](docs/menu.svg)
 
-Follow up on the last command with `hm -c`:
-
-```
-$ hm -c convert them all to mp4
-```
+`hm -c` follows up on the last command, so it knows what "it" is.
 
 If a command fails, `hm` offers to fix it, then or later with `hm --fix`. It does not see what the command printed; tell it with `hm -c "it said …"` if that matters.
 

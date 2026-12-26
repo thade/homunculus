@@ -1,22 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 666 155" width="666" height="155" role="img" aria-label="hm find all videos in this folder. find . -type f \( -iname &#x27;*.mkv&#x27; -o -iname &#x27;*.avi&#x27; -o -iname &#x27;*.mov&#x27; \) is rated read-only. Keys: Enter run, r refine, ? explain, c copy, Tab prompt, q quit.">
-<style>text{font:14px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace}.t{fill:#e6edf3}.b{fill:#fff;font-weight:700}.g{fill:#3fb950}.k{fill:#39c5cf;font-weight:700}.d{fill:#8b949e}</style>
-<rect x=".5" y=".5" width="665" height="154" rx="8" fill="#0d1117" stroke="#30363d"/>
-<rect x="30.4" y="43" width="4" height="92" fill="#3fb950"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 758 436" width="758" height="436" role="img" aria-label="hm what is using port 3000: lsof -nP -iTCP:3000 -sTCP:LISTEN, rated read-only, runs on Enter. Then hm -c kill it: kill $(lsof -nP -iTCP:3000 -sTCP:LISTEN -t), rated write-wide because it stops processes, with a warning, runs on y.">
+<style>text{font:14px ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;white-space:pre}.t{fill:#e6edf3}.o{fill:#adbac7}.b{fill:#fff;font-weight:700}.g{fill:#3fb950}.y{fill:#d29922}.r{fill:#f85149}.k{fill:#39c5cf;font-weight:700}.d{fill:#8b949e}</style>
+<rect x=".5" y=".5" width="757" height="435" rx="8" fill="#0d1117" stroke="#30363d"/>
 <text x="22.0" y="36" class="d">$</text>
-<text x="38.8" y="36" class="t" textLength="277.2">hm find all videos in this folder</text>
-<text x="47.2" y="59" class="b" textLength="596.4">find . -type f \( -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \)</text>
-<text x="47.2" y="82" class="g">✓</text>
-<text x="64.0" y="82" class="g" textLength="75.6">read-only</text>
-<text x="47.2" y="128" class="k">⏎</text>
-<text x="64.0" y="128" class="d" textLength="25.2">run</text>
-<text x="106.0" y="128" class="k">r</text>
-<text x="122.8" y="128" class="d" textLength="50.4">refine</text>
-<text x="190.0" y="128" class="k">?</text>
-<text x="206.8" y="128" class="d" textLength="58.8">explain</text>
-<text x="282.4" y="128" class="k">c</text>
-<text x="299.2" y="128" class="d" textLength="33.6">copy</text>
-<text x="349.6" y="128" class="k">⇥</text>
-<text x="366.4" y="128" class="d" textLength="50.4">prompt</text>
-<text x="433.6" y="128" class="k">q</text>
-<text x="450.4" y="128" class="d" textLength="33.6">quit</text>
+<text x="38.8" y="36" class="t" textLength="218.4">hm what is using port 3000</text>
+<rect x="30.4" y="42" width="4" height="22" class="g"/>
+<text x="47.2" y="58" class="b" textLength="268.8">lsof -nP -iTCP:3000 -sTCP:LISTEN</text>
+<rect x="30.4" y="64" width="4" height="22" class="g"/>
+<text x="47.2" y="80" class="g" textLength="92.4">✓ read-only</text>
+<rect x="30.4" y="86" width="4" height="22" class="g"/>
+<rect x="30.4" y="108" width="4" height="22" class="g"/>
+<text x="47.2" y="124" class="k">⏎</text>
+<text x="64.0" y="124" class="d" textLength="25.2">run</text>
+<text x="106.0" y="124" class="k">r</text>
+<text x="122.8" y="124" class="d" textLength="50.4">refine</text>
+<text x="190.0" y="124" class="k">?</text>
+<text x="206.8" y="124" class="d" textLength="58.8">explain</text>
+<text x="282.4" y="124" class="k">c</text>
+<text x="299.2" y="124" class="d" textLength="33.6">copy</text>
+<text x="349.6" y="124" class="k">⇥</text>
+<text x="366.4" y="124" class="d" textLength="50.4">prompt</text>
+<text x="433.6" y="124" class="k">q</text>
+<text x="450.4" y="124" class="d" textLength="33.6">quit</text>
+<text x="22.0" y="168" class="o" textLength="470.4">COMMAND   PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME</text>
+<text x="22.0" y="190" class="o" textLength="562.8">node    48213  you   23u  IPv6 0x4f1c      0t0  TCP *:3000 (LISTEN)</text>
+<text x="22.0" y="234" class="d">$</text>
+<text x="38.8" y="234" class="t" textLength="109.2">hm -c kill it</text>
+<text x="47.2" y="256" class="d" textLength="252.0">after: what is using port 3000</text>
+<rect x="30.4" y="262" width="4" height="22" class="y"/>
+<text x="47.2" y="278" class="b" textLength="361.2">kill $(lsof -nP -iTCP:3000 -sTCP:LISTEN -t)</text>
+<rect x="30.4" y="284" width="4" height="22" class="y"/>
+<text x="47.2" y="300" class="y" textLength="243.6">⚠ write-wide: stops processes</text>
+<rect x="30.4" y="306" width="4" height="22" class="y"/>
+<text x="47.2" y="322" class="y" textLength="688.8">⚠ The process is stopped without confirmation, so unsaved work or a dev server you</text>
+<rect x="30.4" y="328" width="4" height="22" class="y"/>
+<text x="64.0" y="344" class="y" textLength="630.0">still need will stop. SIGTERM lets it shut down cleanly, but a process that</text>
+<rect x="30.4" y="350" width="4" height="22" class="y"/>
+<text x="64.0" y="366" class="y" textLength="243.6">ignores it will keep running.</text>
+<rect x="30.4" y="372" width="4" height="22" class="y"/>
+<rect x="30.4" y="394" width="4" height="22" class="y"/>
+<text x="47.2" y="410" class="k">y</text>
+<text x="64.0" y="410" class="d" textLength="25.2">run</text>
+<text x="106.0" y="410" class="k">r</text>
+<text x="122.8" y="410" class="d" textLength="50.4">refine</text>
+<text x="190.0" y="410" class="k">?</text>
+<text x="206.8" y="410" class="d" textLength="58.8">explain</text>
+<text x="282.4" y="410" class="k">c</text>
+<text x="299.2" y="410" class="d" textLength="33.6">copy</text>
+<text x="349.6" y="410" class="k">⇥</text>
+<text x="366.4" y="410" class="d" textLength="50.4">prompt</text>
+<text x="433.6" y="410" class="k">q</text>
+<text x="450.4" y="410" class="d" textLength="33.6">quit</text>
 </svg>
