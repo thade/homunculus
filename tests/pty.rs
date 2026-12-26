@@ -1,5 +1,6 @@
 //! Runs the expect scripts against the built binary. Each skips itself when
-//! a tool it needs is not installed, so these never fail for want of one.
+//! a tool it needs is not installed, or fails if `HM_TEST_ALL` is set. None can
+//! reach a real model (`setup.sh`).
 
 use std::process::Command;
 

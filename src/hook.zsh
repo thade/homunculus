@@ -48,7 +48,7 @@ function hm {
 # Runs the binary and sets _hm_out and _hm_code of the function above.
 function _hm_ask {
   # stdout stays the caller's, so `hm -n … | …` works.
-  { _hm_out=$(HM_HOOK_FD=3 HM_SESSION=$_hm_session command hm "$@" 3>&1 1>&4 4>&-) } 4>&1
+  { _hm_out=$(HM_HOOK_FD=3 HM_HOOK_SHELL=zsh HM_SESSION=$_hm_session command hm "$@" 3>&1 1>&4 4>&-) } 4>&1
   _hm_code=$?
 }
 

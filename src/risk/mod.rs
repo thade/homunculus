@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use tree_sitter::{Node, Parser, Tree};
 
 use crate::model::{Proposal, Tier};
-use word::Word;
+use word::{Word, plain_path};
 
 /// A tier and why it is not a lower one, in words for the badge. The reasons
 /// may quote the command, so they are escaped like it when shown.
@@ -34,7 +34,7 @@ impl From<Tier> for Risk {
 
 impl Risk {
     /// Rounds up to `tier`, keeping only the reasons for the highest one.
-    fn raise(&mut self, tier: Tier, reason: impl Into<String>) {
+    pub fn raise(&mut self, tier: Tier, reason: impl Into<String>) {
         if tier > self.tier {
             *self = tier.into();
         }
@@ -49,19 +49,53 @@ impl Risk {
 /// written on purpose, and short of the stack.
 const MAX_DEPTH: usize = 200;
 
-/// The risk of a proposal. A gap to fill in, `<host>`, reads as the word it
-/// stands for: such a command goes to the prompt and never runs as it is.
+/// The risk of a proposal: the higher of its command with the gaps filled in
+/// and as it is written. The model says what is a gap, and to the shell
+/// `sort <a> b` writes to `b`, which is what runs if the user enters it
+/// without filling in `<a>`.
 pub fn of(p: &Proposal) -> Risk {
-    let filled = p.placeholders.iter().fold(p.command.clone(), |cmd, name| {
-        let name = name.trim_matches(['<', '>']);
-        let plain = |c: char| c.is_alphanumeric() || " _-./".contains(c);
-        if name.chars().all(plain) {
-            cmd.replace(&format!("<{name}>"), "x")
-        } else {
-            cmd
-        }
-    });
-    assess(&filled)
+    let filled = assess(&fill(&p.command, &p.placeholders, false));
+    let mut risk = assess(&fill(&p.command, &p.placeholders, true));
+    if risk.tier <= filled.tier {
+        return filled;
+    }
+    for why in &mut risk.reasons {
+        *why = format!("{why} until its gaps are filled in");
+    }
+    risk
+}
+
+/// The command with a word in place of each gap; with `harmless`, only of
+/// those that cannot do anything if they are left as they are.
+fn fill(cmd: &str, gaps: &[String], harmless: bool) -> String {
+    let plain = |c: char| c.is_alphanumeric() || " _-./".contains(c);
+    gaps.iter()
+        .map(|name| name.trim_matches(['<', '>']))
+        .filter(|name| name.chars().all(plain))
+        .fold(cmd.to_owned(), |cmd, name| {
+            let gap = format!("<{name}>");
+            let mut out = String::new();
+            let mut rest = cmd.as_str();
+            while let Some((before, after)) = rest.split_once(&gap) {
+                let word = if harmless && !ends_command(after) {
+                    &gap
+                } else {
+                    "x"
+                };
+                out.extend([before, word]);
+                rest = after;
+            }
+            out + rest
+        })
+}
+
+/// Whether nothing for a `>` to write to follows it. That is an error to a
+/// shell, which then runs none of the line. `>|x` and `>&x` do write.
+fn ends_command(after: &str) -> bool {
+    let next = after.trim_start_matches([' ', '\t']);
+    next.is_empty()
+        || next.starts_with(['\n', ';', ')'])
+        || (next.len() < after.len() && next.starts_with(['|', '&']))
 }
 
 /// The tier of `cmd` as bash would run it.
@@ -724,8 +758,7 @@ impl<'a> Walk<'a> {
     /// What would go with a place, when nobody means that: see `Word::vital`.
     /// After `cd ~`, `*` is such a place too.
     fn vital(&self, w: &Word) -> Option<String> {
-        let here = matches!(w.text.as_str(), "." | "./" | "*" | "./*" | ".*" | "./.*");
-        w.vital().or_else(|| self.at.clone().filter(|_| here))
+        w.vital().or_else(|| self.at.clone().filter(|_| w.here()))
     }
 
     /// Why this use of a program is worse than a change to some files, if it
@@ -901,6 +934,17 @@ impl<'a> Walk<'a> {
         });
         let code = match name {
             "eval" => Some(args),
+            _ if table::is_shell(name) => match table::shell_code(args) {
+                table::Code::At(i) => Some(&args[i..=i]),
+                table::Code::None => None,
+                table::Code::Unclear => {
+                    let line = join(args);
+                    if mentions(&line, table::ROOT) || mentions(&line, table::DANGER) {
+                        self.risk.raise(Tier::Privileged, UNREADABLE);
+                    }
+                    None
+                }
+            },
             _ => inline.map(|i| &args[i + 1..]).map(|r| &r[..r.len().min(1)]),
         };
         let known = code.is_some_and(|c| !c.is_empty() && c.iter().all(|w| w.fixed().is_some()));
@@ -1138,11 +1182,14 @@ fn harmless_target(path: &str) -> bool {
     matches!(
         path,
         "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty"
-    ) || path.starts_with("/dev/fd/")
+    ) || path
+        .strip_prefix("/dev/fd/")
+        .is_some_and(|fd| fd.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Why writing to this path is worse than writing a file, if it is.
 fn grave(path: &str) -> Option<String> {
+    let path = &*plain_path(path);
     if harmless_target(path) || path.starts_with("/dev/shm/") {
         None
     } else if path.starts_with("/dev/") {
@@ -1151,7 +1198,7 @@ fn grave(path: &str) -> Option<String> {
         Some("changes kernel settings".into())
     } else if path.starts_with("/etc/sudoers") {
         Some("changes who can become root".into())
-    } else if ["/etc/passwd", "/etc/shadow", "/etc/group"].contains(&path) {
+    } else if matches!(path, "/etc/passwd" | "/etc/shadow" | "/etc/group") {
         Some("changes user accounts".into())
     } else {
         None

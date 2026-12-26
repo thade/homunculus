@@ -4,9 +4,9 @@
 //! [`conversation`] is the loop: send the request, run any `lookup` calls the
 //! model makes through the [`Host`] the binary supplies, and return the final
 //! `Proposal`. A [`Wire`] is what differs between APIs, and [`http`] sends and
-//! retries. The binary owns everything the loop must not: the lookup
-//! allowlist, time limits, redaction of what goes out, and parsing of what
-//! comes back. Anything the user should see while the loop runs (a retry, a
+//! retries. The loop takes secrets out of what goes out. The binary owns what
+//! the loop must not: the lookup allowlist, time limits, and rating the command
+//! that comes back. Anything the user should see while the loop runs (a retry, a
 //! lookup) goes through [`Host::notify`].
 
 mod anthropic;

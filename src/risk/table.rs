@@ -912,6 +912,61 @@ pub fn is_shell(name: &str) -> bool {
     SHELLS.contains(&name)
 }
 
+/// Which argument of a shell is a command line.
+pub enum Code {
+    At(usize),
+    /// It runs a file, or what it reads.
+    None,
+    /// It was given `-c` in a way that hm does not know.
+    Unclear,
+}
+
+/// The code after `-c` is the first argument that is not an option, and not
+/// always the next one: `bash -c -- 'ls'`, `bash -co pipefail 'ls'`.
+pub fn shell_code(args: &[Word]) -> Code {
+    // Those of bash. Another shell may have more, that take a word.
+    const FLAGS: &str = "abcefhiklmnprstuvxBCDEHPTOo";
+    const LONG: &[&str] = &[
+        "--login",
+        "--noediting",
+        "--noprofile",
+        "--norc",
+        "--posix",
+        "--restricted",
+        "--verbose",
+    ];
+    let mut inline = false;
+    let mut clear = true;
+    let mut i = 0;
+    while let Some(w) = args.get(i) {
+        let t = w.text.as_str();
+        i += match t {
+            "-" | "--" => {
+                i += 1;
+                break;
+            }
+            "--rcfile" | "--init-file" => 2,
+            _ if t.starts_with("--") => {
+                clear &= LONG.contains(&t);
+                1
+            }
+            _ if t.len() > 1 && t.starts_with(['-', '+']) => {
+                let flags = &t[1..];
+                inline |= flags.contains('c');
+                clear &= flags.chars().all(|c| FLAGS.contains(c));
+                1 + flags.matches(['o', 'O']).count()
+            }
+            _ => break,
+        };
+        clear &= w.fixed().is_some();
+    }
+    match args.get(i) {
+        _ if clear && !inline => Code::None,
+        Some(w) if clear && !w.may_be_flag() => Code::At(i),
+        _ => Code::Unclear,
+    }
+}
+
 pub fn interprets(name: &str) -> bool {
     let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     let others = [

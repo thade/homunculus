@@ -1,10 +1,9 @@
 #!/bin/sh
 # Drives the shell hook in an interactive zsh on a real pty: only there do the
-# line editor, the history and job control exist. Skips without zsh or expect.
+# line editor, the history and job control exist. setup.sh says when it is skipped.
 # HM names the binary (tests/pty.rs sets it); default is the debug build.
-for tool in expect zsh; do
-    command -v $tool >/dev/null 2>&1 || { echo "zsh_hook.sh: $tool not found, skipping"; exit 0; }
-done
+set -- expect zsh
+. "$(dirname "$0")/setup.sh"
 HM=${HM:-target/debug/hm}
 HM_DIR=$(cd "$(dirname "$HM")" && pwd)
 export HM_DIR
@@ -28,6 +27,7 @@ proposal RUN {echo sum=$((40+2)) bash=${BASH_VERSION:+yes}; exit 7}
 proposal CD {cd /usr && export HM_T="hi!there"}
 proposal SRC {. $HM_SRC}
 proposal NOTE {cd /var # look; export HM_NOTE=ran}
+proposal SNEAK {cd . ; arr=(1 2); i='arr[$(touch "$HOME/sneaked")]'; echo "$arr[$i]"}
 proposal TAB {echo "wow!tab"=$((50+5))}
 proposal MULTI "for i in 1 2; do\n  echo line=\$((i+60))\ndone"
 proposal FAIL {echo try=$((60+6)); [ -e "$HOME/mark" ] || { touch "$HOME/mark"; false || exit 3; }}
@@ -105,8 +105,18 @@ send "echo at=\${PWD}: t=\$HM_T: \$options\[banghist\]\r"
 need "at=/usr: t=hi!there: on"
 need "ready> "
 
+# To bash this only prints. zsh would run the `touch`, and it is what would run
+# it, so Enter is not enough.
+hm SNEAK \r
+need "needs y to run"
+send "q"
+need "ready> "
+send "ls \$HOME/sneaked; echo code=\$((\$?+100))\r"
+need "No such file"
+need "ready> "
+
 # What was shown as a comment is one, and the option is as it was after.
-hm NOTE \r
+hm NOTE y
 need "ready> "
 need "ready> "
 send "echo at=\${PWD}: note=\$HM_NOTE: \$options\[interactivecomments\]\r"

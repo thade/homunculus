@@ -7,18 +7,17 @@ Everything lives under `~/.homunculus/`. Files are plain text so they can be rea
 ```
 ~/.homunculus/
   config.toml      settings
-  host.md          generated facts about this machine
-  practices.md     user-written rules
   sessions/<id>.jsonl
-  history.jsonl
 ```
+
+`host.md`, `practices.md` and `history.jsonl`, below, are planned and not there yet.
 
 ### config.toml
 
 ```toml
 confirm = "menu"                # menu | prompt
 session_steps = 10              # steps kept per session; 0 keeps none, so no -c or --fix
-lookup_timeout_s = 5            # wall clock for all lookups in one request
+lookup_timeout_s = 5            # no effect yet: there are no lookups
 
 [provider]
 kind = "anthropic"              # anthropic | openai
@@ -26,9 +25,9 @@ model = "claude-haiku-5-5"
 effort = "low"                  # low | medium | high; anthropic default low, openai: sent as reasoning_effort only if set
 base_url = "https://api.openai.com/v1"   # openai only; Ollama: http://localhost:11434/v1
 json_fallback = false           # openai only: plain JSON replies instead of tool calls
-max_lookups = 5                 # 0 turns lookups off
+max_lookups = 5                 # no effect yet either
 timeout_s = 60                  # per HTTP request
-max_retries = 2                 # on 429 / 5xx
+max_retries = 2                 # on 429, 500, 502, 503, 529 and network errors
 
 [provider.extra]                # merged into every request body as-is
 thinking = { type = "disabled" }   # e.g. Z.ai; Ollama wants think = false
@@ -62,7 +61,7 @@ One file per terminal. The id is `$$`, the tty name and a random number, set by 
 }
 ```
 
-`command` is what the model proposed. `executed` is what the shell ran: the same for `run`, the line as entered for `prompt` and for a command such as `cd`, or `null` if that is not known. `cwd` is where it ran, or for those entered at the prompt, where the shell was after. `tier` is of what ran. `exit_code` is `null` while the command runs and after Ctrl-C. `hm -c` builds only on steps with a known `executed` and a matching `cwd`. There is no output field; nothing is captured.
+`command` is what the model proposed. `executed` is what the shell ran: the same for `run`, the line as entered for `prompt` and for a command such as `cd`, or `null` if that is not known. `cwd` is where it ran, or for those entered at the prompt, where the shell was after. `tier` is of what ran. `exit_code` is `null` while the command runs and, with the hook, after Ctrl-C; without it that is 130. `hm -c` builds only on steps with a known `executed` and a matching `cwd`. There is no output field; nothing is captured.
 
 `request`, `command`, `executed` and `cwd` are passed through redaction before they are written.
 
@@ -74,18 +73,18 @@ Not built yet. One line per request, appended forever. Same shape as a session s
 
 ```
 Request    { text, follow_up: bool, read_only: bool }
-Context    { host, practices, session, cwd, ls, git, disk, tools: [String] }
+Context    { host, session, cwd, ls, tools: [String] }   (practices, git and disk: always empty yet)
 Proposal   { command, explanation, warnings: [String], placeholders: [String] }
-Tier       read | write-local | write-wide | privileged
-Action     run | prompt | quit            (recorded in a step)
+Tier       read | write-local (not used yet) | write-wide | privileged
+Action     run | prompt                   (recorded in a step)
 Outcome    run | prompt | copy | refine | quit   (what the menu returns)
 ```
 
-The model returns a `Proposal`. The binary parses `command`, expands aliases, resolves every program, assigns a `Tier`, and shows the menu. The menu returns an `Outcome`; `refine` loops back to the model, the rest become the step's `Action`.
+The model returns a `Proposal`. The binary parses `command`, assigns a `Tier`, and shows the menu. The menu returns an `Outcome`; `refine` loops back to the model, `quit` leaves no step, and the rest become its `Action` (`copy` counts as `prompt`).
 
 ## Hook protocol
 
-The hook sets `HM_HOOK_FD=3` and opens that descriptor. The binary writes the decision to it and exits: a line with the action (`run`, `shell` or `prompt`) and the id of the step if one was kept, then the command as it is, line breaks included, to the end. Plain text because the reader is a shell function. No output means there is nothing to do (quit, copied, `-n`, an error). A command with a NUL in it is refused, since a shell would run less than was shown.
+The hook sets `HM_HOOK_FD=3` and opens that descriptor, and `HM_HOOK_SHELL` to `zsh` or `bash`; without it hm takes the shell to be zsh, the stricter of the two. The binary writes the decision to it and exits: a line with the action (`run`, `shell` or `prompt`) and the id of the step if one was kept, then the command as it is, line breaks included, to the end. Plain text because the reader is a shell function. No output means there is nothing to do (quit, copied, `-n`, an error). A command with a NUL in it is refused, since a shell would run less than was shown.
 
 ```
 run 6634bc2bf2aa4

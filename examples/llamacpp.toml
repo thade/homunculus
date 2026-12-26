@@ -1,10 +1,10 @@
-# llama.cpp's llama-server on host jetson, serving Qwen3.6-35B-A3B. No key.
+# llama.cpp's llama-server on this machine, here with Qwen3.6-35B-A3B. No key.
 # It serves one model; `model` just names it. Native tool calls need the
 # server's --jinja chat templates; if the model answers in prose instead of
 # calling tools, set json_fallback = true.
 [provider]
 kind = "openai"
-base_url = "http://jetson:8080/v1"
+base_url = "http://localhost:8080/v1"
 model = "qwen3.6-35b-a3b"
 timeout_s = 120
 

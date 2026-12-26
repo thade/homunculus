@@ -1,6 +1,14 @@
 # Future
 
-Postponed on purpose. Nothing here changes the data model or the hook; each is a table row, a prompt rule, or a small feature that can land on its own.
+Postponed on purpose. Most of it is a table row, a prompt rule, or a small feature that can land on its own.
+
+## Program availability
+
+- Resolve every command name in the proposal on `$PATH`, shell builtins, and the user's aliases and functions before the menu is shown. A miss goes back to the model once to regenerate.
+- The hook passes alias definitions and function names on each call (zsh `${(kv)aliases}` / `${(k)functions}`, bash `alias -p` / `compgen -A function`). They stay in the binary for resolution and expansion; the model never sees them unless practices.md names one. Without the hook, only `$PATH` and builtins count.
+- Expand aliases before the risk rating. It matters only for a command entered at the prompt (`cd x && ls`), since bash does not see them. Only the first word of a simple command is expanded, recursively with a depth cap. A command that uses a zsh global alias (`alias -g`) is opaque. Functions, and aliases that resolve to one, round up to write-wide.
+- For the long tail the model may check candidates with one `command -v ffmpeg HandBrakeCLI …` lookup before choosing.
+- If nothing installed can do the job, say so and offer the install command (`brew install ffmpeg`, `apt install ffmpeg`) as a proposal of its own.
 
 ## Risk tier table contents
 
@@ -17,10 +25,9 @@ Postponed on purpose. Nothing here changes the data model or the hook; each is a
 
 ## Shell integration
 
-- `[p] preview`: a dry run is a per-program table (`rsync -n`, `rm` → `ls`), which the parser now makes possible.
+- `[p] preview` in the menu: a dry run is a per-program table (`rsync -n`, `rm` → `ls`).
 - fish. The hook evals bash syntax in the user's shell, and fish cannot (`for … do … done`, `$(…)`, `${f%.*}`, `2>&1`). Running through `bash -c` loses `cd`, `export` and history; asking the model for fish syntax defeats the bash parser. Dropped until there is a plan.
 
-- Termios drop guard and SIGINT handler so Ctrl-C during the provider call does not leave the tty raw.
 - history.jsonl: nothing reads it yet, and it keeps what the user asked forever.
 
 ## Providers

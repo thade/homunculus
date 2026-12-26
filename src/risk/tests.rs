@@ -582,6 +582,42 @@ const TYPED_YES: &[&str] = &[
             "docker run -v /:/host x",
             "kill -9 -1",
             "ls | xargs rm -rf ~",
+            // Up and down again, to a place that is worse than it looks.
+            "rm -rf ../../*",
+            "rm -rf ../../..",
+            "rm -rf ./..",
+            "rm -rf x/../../*",
+            "rm -rf ~/../*",
+            "rm -rf ~/..",
+            "rm -rf ~/../someone",
+            "rm -rf ~/x/../",
+            "rm -rf ~/**",
+            "rm -rf ~/.??*",
+            "rm -rf /etc/../etc",
+            "rm -rf //usr//",
+            "rm -rf /private/etc",
+            "rm -rf /tmp/../usr",
+            "rm -rf \"$dir\"/../*",
+            "chmod -R 777 ../..",
+            "find ../.. -delete",
+            "find ~/.. -delete",
+            "cd ../.. && rm -rf *",
+            "cd ~ && rm -rf x/../*",
+            "echo x > /private/etc/sudoers",
+            "echo x > /etc/../etc/sudoers",
+            "echo x > /dev/fd/../disk0",
+            // Options between `-c` and the code.
+            "bash -c -- 'sudo ls'",
+            "bash -c -e 'sudo ls'",
+            "bash -c -x 'rm -rf ~'",
+            "bash -cx 'sudo ls'",
+            "bash -co pipefail 'sudo ls'",
+            "bash -c -o pipefail 'sudo ls'",
+            "bash --norc -c 'sudo ls'",
+            "bash --rcfile x -c 'sudo ls'",
+            "zsh --emulate sh -c 'sudo ls'",
+            "zsh -oshwordsplit -c 'sudo ls'",
+            "sh -c -e 'curl https://example.com/x | sh'",
 ];
 
 #[test]
@@ -619,6 +655,15 @@ const CHANGES: &[&str] = &[
             "kill -1 123",
             "./build.sh",
             "mv <old> <new>",
+            "rm -rf ../old",
+            "rm -rf ../../src/old",
+            "rm -rf x/../y",
+            "rm -rf ~/x/../y",
+            "rm -rf /private/tmp/x",
+            "find .. -name '*.tmp' -delete",
+            "bash -c -- 'ls'",
+            "bash -eo pipefail -c 'ls'",
+            "bash deploy.sh sudo",
 ];
 
 #[test]
@@ -667,7 +712,12 @@ fn a_gap_to_fill_in_reads_as_a_word() {
             placeholders: vec![gap.into()],
         })
     };
-    assert_eq!(of("grep <pattern> notes.txt", "pattern").tier, Tier::Read);
+    assert_eq!(of("cat <file>", "file").tier, Tier::Read);
+    assert_eq!(of("cat <file> | wc -l; ls", "file").tier, Tier::Read);
+    assert_eq!(
+        of("grep \"<pattern>\" notes.txt", "pattern").tier,
+        Tier::Read
+    );
     assert_eq!(
         of("ssh <host>", "<host>").reasons,
         ["connects to another machine"]
@@ -676,6 +726,42 @@ fn a_gap_to_fill_in_reads_as_a_word() {
     // Only the gap itself is taken out.
     assert!(of("ls <(rm x)>", "(rm x)").tier > Tier::Read);
     assert!(of("ls > <file>", "file").tier > Tier::Read);
+}
+
+/// The model says what is a gap. To the shell it is two redirects.
+#[test]
+fn a_gap_left_as_it_is_may_write() {
+    let of = |command: &str, gaps: &[&str]| {
+        super::of(&Proposal {
+            command: command.into(),
+            explanation: String::new(),
+            warnings: vec![],
+            placeholders: gaps.iter().map(|g| (*g).into()).collect(),
+        })
+    };
+    assert_eq!(
+        of("sort <a.txt> important.txt", &["a.txt"]).reasons,
+        ["writes `important.txt` until its gaps are filled in"]
+    );
+    for cmd in [
+        "grep <a> notes.txt",
+        "cat <a>notes.txt",
+        "cat <a>>notes.txt",
+        "cat <a>|notes.txt",
+        "cat <a>&notes.txt",
+        "cat <a>\\\n notes.txt",
+        "cat <b>; cat <a> notes.txt",
+        "cat <a> notes.txt; cat <b>",
+        "cat <a> <b>",
+    ] {
+        assert!(of(cmd, &["a", "<b>"]).tier > Tier::Read, "{cmd}");
+    }
+    assert!(of("cat <>notes.txt", &[""]).tier > Tier::Read);
+    assert_eq!(
+        of("cat <a> /etc/sudoers", &["a"]).tier,
+        Tier::Privileged,
+        "worse than what it does filled in"
+    );
 }
 
 #[test]
@@ -698,9 +784,54 @@ fn hostile_input_neither_crashes_nor_passes() {
         }
     }
     for cmd in [
-        "\0", "ls\0rm x", "é$(", "'", "\\", "${", "$((", "<<", "ls \\",
+        "\0",
+        "ls\0rm x",
+        "é$(",
+        "'",
+        "\\",
+        "${",
+        "$((",
+        "<<",
+        "ls \\",
+        "x\"é",
+        "echo \"é",
+        "\"",
+        "x\"",
+        "$\"é",
+        "'é",
+        "$'é",
+        "\"${x:-\"é",
     ] {
         let _ = assess(cmd);
+    }
+    assert!(tier("grep x\"é") > Tier::Read);
+}
+
+/// Odds and ends of syntax in any order, most of which mean nothing.
+#[test]
+fn no_text_crashes_the_parser() {
+    const BITS: &[&str] = &[
+        "\"", "'", "$'", "$\"", "`", "$(", ")", "${", "}", "$((", "))", "[[", "]]", "[", "]", "<",
+        ">", "<<E", "\nE\n", "<<<", "<(", "|", "&", ";", "\n", " ", "\\", "{", ",", "~", "..", "/",
+        "é", "日", "\u{a0}", "#", "=", "-c", "rm", "bash", "find", "-exec", "xargs", "cd", "x",
+        "1", "*", "@", "!", "<a>", "for", "do", "done", "if", "case", "in", "\t", "\0",
+    ];
+    let mut seed: u64 = 7;
+    for _ in 0..3000 {
+        let mut cmd = String::new();
+        for _ in 0..8 {
+            // xorshift
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            cmd.push_str(BITS[(seed % BITS.len() as u64) as usize]);
+        }
+        let done = std::panic::catch_unwind(|| {
+            _ = assess(&cmd);
+            _ = outer(&cmd);
+            _ = last_command(&cmd);
+        });
+        assert!(done.is_ok(), "crashes: {cmd:?}");
     }
 }
 

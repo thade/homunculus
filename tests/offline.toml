@@ -1,0 +1,7 @@
+# For the terminal tests: a server that is not there. See setup.sh.
+[provider]
+kind = "openai"
+base_url = "http://127.0.0.1:9/v1"
+model = "none"
+max_retries = 0
+timeout_s = 5

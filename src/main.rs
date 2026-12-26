@@ -9,7 +9,7 @@ use homunculus::hook::{self, Action, Hook};
 use homunculus::model::{self, Context, Proposal, Request, Step, Tier};
 use homunculus::provider::{Event, Host, Provider};
 use homunculus::redact::{self, redact};
-use homunculus::risk::{self, Risk};
+use homunculus::risk::Risk;
 use homunculus::session::{self, Session};
 use homunculus::ui::{
     Outcome, Remedy, Style, Terminal, Thinking, Tty, badge, body, menu, nudge, pasteable, prose,
@@ -165,6 +165,7 @@ fn propose(
     req: &Request,
     ctx: &Context,
     tty: Option<&mut Tty>,
+    zsh: bool,
 ) -> anyhow::Result<Proposal> {
     if redact(&req.text) != req.text {
         eprintln!("hm: {LEFT_OUT}");
@@ -173,15 +174,18 @@ fn propose(
         thinking: tty.map(|t| Thinking::new(t)),
     };
     let proposal = with_gaps(provider.propose(req, ctx, &mut host)?);
-    let risk = risk::of(&proposal);
+    let risk = hook::rate(&proposal, zsh);
     if !req.read_only || risk.tier == Tier::Read {
         return Ok(proposal);
     }
-    let change = format!(
+    let mut change = format!(
         "it must only read, and it was not recognised as read-only: {}. \
          Use only plain read-only commands.",
         risk.reasons.join("; ")
     );
+    if !proposal.placeholders.is_empty() {
+        change.push_str(" Put each <placeholder> in quotes, or it is a redirect.");
+    }
     let again = provider::refine(req, &proposal.command, &change);
     Ok(with_gaps(provider.propose(&again, ctx, &mut host)?))
 }
@@ -196,8 +200,8 @@ fn with_gaps(mut p: Proposal) -> Proposal {
 }
 
 /// The cap of `--ro`, on whatever is about to be shown or printed.
-fn capped(req: &Request, p: &Proposal) -> anyhow::Result<Risk> {
-    let risk = risk::of(p);
+fn capped(req: &Request, p: &Proposal, zsh: bool) -> anyhow::Result<Risk> {
+    let risk = hook::rate(p, zsh);
     if req.read_only && risk.tier != Tier::Read {
         let why = prose(&risk.reasons.join("; "));
         let (cmd, _) = pasteable(&p.command);
@@ -473,6 +477,7 @@ impl Hm {
 
     fn once(&mut self, ask: &Ask) -> anyhow::Result<End> {
         let req = &ask.req;
+        let zsh = self.hook.as_ref().is_some_and(|h| h.zsh);
         let mut ctx = context::build()?;
         if let (Some(_), Some(session)) = (&ask.after, &self.session) {
             ctx.session.clone_from(&session.steps);
@@ -486,11 +491,11 @@ impl Hm {
             }
             Err(_) => {
                 let p = provider::from_config(&self.cfg.provider)?;
-                let proposal = propose(&*p, req, &ctx, self.tty.as_mut())?;
+                let proposal = propose(&*p, req, &ctx, self.tty.as_mut(), zsh)?;
                 (Some(p), proposal)
             }
         };
-        let mut risk = capped(req, &proposal)?;
+        let mut risk = capped(req, &proposal, zsh)?;
         warn_of_repeat(&mut proposal, ask);
 
         if let Some(started) = self.time_from.take() {
@@ -528,8 +533,8 @@ impl Hm {
                         anyhow::bail!("refine needs a model; unset HM_FAKE_PROPOSAL");
                     };
                     let again = provider::refine(req, &proposal.command, &change);
-                    proposal = propose(&**provider, &again, &ctx, Some(tty))?;
-                    risk = capped(req, &proposal)?;
+                    proposal = propose(&**provider, &again, &ctx, Some(tty), zsh)?;
+                    risk = capped(req, &proposal, zsh)?;
                     warn_of_repeat(&mut proposal, ask);
                 }
                 Outcome::Quit => return Ok(End::Done(ExitCode::SUCCESS)),

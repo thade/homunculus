@@ -7,7 +7,8 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{FromRawFd, RawFd};
 
-use crate::risk;
+use crate::model::{Proposal, Tier};
+use crate::risk::{self, Risk};
 
 /// What `hm --init zsh` prints.
 pub const ZSH: &str = include_str!("hook.zsh");
@@ -54,6 +55,9 @@ impl Action {
 
 pub struct Hook {
     out: File,
+    /// The shell is zsh. The bash hook says so if it is not; an older one
+    /// does not, which costs a keypress.
+    pub zsh: bool,
 }
 
 impl Hook {
@@ -73,6 +77,7 @@ impl Hook {
             }
             Some(Self {
                 out: File::from_raw_fd(fd),
+                zsh: std::env::var("HM_HOOK_SHELL").as_deref() != Ok("bash"),
             })
         }
     }
@@ -120,9 +125,39 @@ const SHELL_STATE: &[&str] = &[
 /// user's prompt would close their terminal.
 const SCRIPT_ONLY: &[&str] = &["exit", "return", "logout", "set", "shopt", "trap", "exec"];
 
-/// Whether a command is meant for the user's own shell. Nothing depends on it
-/// for safety: a wrong yes runs the command as if typed, a wrong no runs it in
-/// a shell that then exits.
+/// The risk of a proposal. It is rated as bash reads it, and bash is what runs
+/// it, but for one that is about the shell itself: that is entered as it is,
+/// and with `zsh` it means what zsh makes of it.
+pub fn rate(p: &Proposal, zsh: bool) -> Risk {
+    let mut risk = risk::of(p);
+    if risk.tier == Tier::Read && zsh && changes_shell(&p.command) && !same_in_zsh(&p.command) {
+        risk.raise(
+            Tier::WriteWide,
+            "runs in zsh, which may not read it as hm did",
+        );
+    }
+    risk
+}
+
+/// Whether zsh is sure to read a command as bash does: it is made of plain
+/// words, in quotes or not, and what joins them. Of the rest, zsh has its own
+/// reading of `$a[i]`, `"$a:h"`, globs, `path=x` and `=ls`, and its
+/// `printf %d` calculates with an argument like `a[$(x)]`, even in quotes.
+fn same_in_zsh(cmd: &str) -> bool {
+    cmd.split([' ', '\t', '\n']).all(|word| {
+        let word = if word.starts_with("--") {
+            word.replacen('=', "", 1)
+        } else {
+            word.to_owned()
+        };
+        word.chars()
+            .all(|c| c.is_alphanumeric() || "_-./~:,@+'\"\\;&|".contains(c))
+    })
+}
+
+/// Whether a command is meant for the user's own shell. A wrong yes runs it as
+/// if typed, and `rate` takes that into account; a wrong no runs it in a shell
+/// that then exits.
 pub fn changes_shell(cmd: &str) -> bool {
     let Some(outer) = risk::outer(cmd) else {
         return false;
@@ -163,6 +198,45 @@ mod tests {
         ] {
             assert!(changes_shell(cmd), "{cmd}");
         }
+    }
+
+    #[test]
+    fn what_zsh_would_read_its_own_way_is_not_read_only() {
+        let rate = |cmd: &str, zsh| {
+            let p = Proposal {
+                command: cmd.into(),
+                explanation: String::new(),
+                warnings: vec![],
+                placeholders: vec![],
+            };
+            super::rate(&p, zsh).tier
+        };
+        for cmd in [
+            "cd ~/Downloads",
+            "cd ~/src && ls -la --color=auto | head -n 5",
+            "cd '/My Files'; pwd",
+            "cd My\\ Files || ls",
+            "history | tail -20",
+        ] {
+            assert_eq!(rate(cmd, true), Tier::Read, "{cmd}");
+        }
+        for cmd in [
+            "cd . ; arr=(1 2); i='arr[$(touch x)]'; echo \"$arr[$i]\"",
+            "cd . ; printf %d 'a[$(touch x)]'",
+            "cd . ; test 'a[$(touch x)]' = 1",
+            "cd . ; echo *(e:'touch x':)",
+            "cd . ; echo \"$x:h\"",
+            "path=.",
+            "cd . && ls=1",
+            "cd \"$(git rev-parse --show-toplevel)\"",
+        ] {
+            assert_eq!(rate(cmd, true), Tier::WriteWide, "{cmd}");
+        }
+        // bash runs these, or the whole of it.
+        assert_eq!(rate("cd . ; echo \"$x\"", false), Tier::Read);
+        assert_eq!(rate("x=1; echo \"$x\"", true), Tier::Read);
+        // And one that is worse already keeps its own reasons.
+        assert_eq!(rate("cd / && rm -rf *", true), Tier::Privileged);
     }
 
     #[test]

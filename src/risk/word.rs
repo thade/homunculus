@@ -85,31 +85,33 @@ impl Word {
                 .vital()
             });
         }
-        let mut t = self.text.as_str();
-        while let Some(s) = ["/*", "/.*", "/.", "/"]
-            .iter()
-            .find_map(|e| t.strip_suffix(e))
-        {
-            t = s;
-        }
-        if t == "~" {
-            return Some("your home folder".into());
-        }
-        if t == ".." {
-            return Some("the parent folder".into());
-        }
-        if t.is_empty() && !self.text.is_empty() {
-            return Some("/".into());
-        }
-        if t.chars().all(|c| c == UNKNOWN) && t.len() < self.text.len() {
-            return Some("/ if its variable is empty".into());
-        }
-        let parts: Vec<_> = t.strip_prefix('/')?.split('/').collect();
-        match parts[..] {
-            ["tmp"] => None,
-            [_] | ["Users" | "home", _] => Some(t.replace(UNKNOWN, "…")),
+        let place = Place::of(&self.text);
+        let parts: Vec<_> = place.parts.iter().map(String::as_str).collect();
+        let above = |up: &[&str]| up.iter().all(|p| *p == "..");
+        let shown = |t: &str| Some(t.replace(UNKNOWN, "…"));
+        match (place.from, &parts[..]) {
+            (Start::Root, []) => shown("/"),
+            (Start::Root, ["tmp"]) => None,
+            (Start::Root, [_] | ["Users" | "home", _]) => shown(&format!("/{}", parts.join("/"))),
+            (Start::Home, []) => shown("your home folder"),
+            (Start::Home, up) if above(up) => shown("a folder above your home folder"),
+            // Someone else's home folder, or one beside it.
+            (Start::Home, [up @ .., _]) if !up.is_empty() && above(up) => {
+                shown(&format!("~/{}", parts.join("/")))
+            }
+            (Start::Here, [".."]) => shown("the parent folder"),
+            (Start::Here, up) if !up.is_empty() && above(up) => shown("a folder above this one"),
+            (Start::Unknown, up) if above(up) && self.text.contains('/') => {
+                shown("/ if its variable is empty")
+            }
             _ => None,
         }
+    }
+
+    /// Whether this is the current folder, or everything in it.
+    pub fn here(&self) -> bool {
+        let place = Place::of(&self.text);
+        !self.text.is_empty() && matches!(place.from, Start::Here) && place.parts.is_empty()
     }
 
     fn unknown(&mut self, splits: bool) {
@@ -140,9 +142,11 @@ impl Word {
             "ansi_c_string" => self.unknown(false),
             "string" => {
                 // The parser leaves some of the text between the parts out
-                // of the tree, so it is read from the source.
-                let mut at = n.start_byte() + 1;
-                let end = n.end_byte().saturating_sub(1).max(at);
+                // of the tree, so it is read from the source. The last quote
+                // may be missing.
+                let mut at = n.start_byte() + usize::from(text.starts_with('"'));
+                let closed = at < n.end_byte() && text.ends_with('"');
+                let end = n.end_byte() - usize::from(closed);
                 for c in kids().filter(Node::is_named) {
                     if c.kind() != "string_content" {
                         self.quoted(&src[at..c.start_byte().max(at)]);
@@ -222,6 +226,78 @@ impl Word {
                 c => self.text.push(c),
             }
         }
+    }
+}
+
+/// Where a path starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Root,
+    Home,
+    /// The current folder.
+    Here,
+    /// A variable, which may be empty.
+    Unknown,
+}
+
+/// The folder a path is about, with `.` and `..` worked out as far as the text
+/// allows. `x/*` is about `x`: all that is in it.
+struct Place {
+    from: Start,
+    /// `..` only at the start, for what is above `from`.
+    parts: Vec<String>,
+}
+
+impl Place {
+    fn of(path: &str) -> Self {
+        let mut names = path
+            .split('/')
+            .filter(|p| !matches!(*p, "" | "."))
+            .peekable();
+        let unknown = |p: &str| p.chars().all(|c| c == UNKNOWN);
+        let from = match names.peek() {
+            _ if path.starts_with('/') => Start::Root,
+            Some(&"~") => Start::Home,
+            Some(p) if unknown(p) => Start::Unknown,
+            _ => Start::Here,
+        };
+        if matches!(from, Start::Home | Start::Unknown) {
+            names.next();
+        }
+        let mut names: Vec<_> = names.collect();
+        // `*`, `.*`, `**`, `.??*`: all there is, or all the hidden part of it.
+        let all = |p: &str| p.contains('*') && p.chars().all(|c| "*?.".contains(c));
+        while names.last().is_some_and(|p| all(p)) {
+            names.pop();
+        }
+        let mut parts: Vec<String> = vec![];
+        for name in names {
+            match (name, parts.last().map(String::as_str)) {
+                ("..", None) if from == Start::Root => {}
+                ("..", None | Some("..")) => parts.push(name.into()),
+                ("..", Some(_)) => _ = parts.pop(),
+                _ => parts.push(name.into()),
+            }
+        }
+        // On a Mac `/etc` is a link to `/private/etc`, and so on.
+        if from == Start::Root
+            && parts.len() > 1
+            && parts[0] == "private"
+            && ["etc", "var", "tmp"].contains(&parts[1].as_str())
+        {
+            parts.remove(0);
+        }
+        Self { from, parts }
+    }
+}
+
+/// An absolute path without its `.`, `..` and doubled slashes; any other is
+/// left as it is.
+pub fn plain_path(path: &str) -> String {
+    let place = Place::of(path);
+    match place.from {
+        Start::Root => format!("/{}", place.parts.join("/")),
+        _ => path.to_owned(),
     }
 }
 

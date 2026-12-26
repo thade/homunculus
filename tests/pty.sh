@@ -1,9 +1,10 @@
 #!/bin/sh
 # Drives the menu on a real pty and checks the terminal comes back sane.
 # tty.rs is the only code that can leave a shell unusable, and cargo test has
-# no pty, so this runs under expect. Skips when expect is absent.
+# no pty, so this runs under expect. setup.sh says when it is skipped.
 # HM names the binary (tests/pty.rs sets it); default is the debug build.
-command -v expect >/dev/null 2>&1 || { echo "pty.sh: expect not found, skipping"; exit 0; }
+set -- expect
+. "$(dirname "$0")/setup.sh"
 HM=${HM:-target/debug/hm}
 export HM
 exec expect <<'EOF'
@@ -216,6 +217,16 @@ need "not exact"
 need "$ "
 send "$ctl $hm -n say hi | cat -v\r"
 need "CTL^\[\[2KEND"
+need "$ "
+
+# With no proposal given it asks the provider, which for these tests is not
+# there, and there is no key to send it. See setup.sh.
+send "$hm -n say hi; echo OFFLINE=\$?\r"
+need "127.0.0.1:9"
+need "OFFLINE=1"
+need "$ "
+send "env | grep -c '_KEY='\r"
+need "0"
 need "$ "
 
 # HM_CONFIG naming no file is an error, not the default provider.
