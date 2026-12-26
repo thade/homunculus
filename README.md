@@ -2,13 +2,7 @@
 
 `hm` turns a plain-English request into a shell command, shows it to you, and runs it when you say so.
 
-```
-$ hm find all videos in this folder
- ▌ find . -type f \( -iname '*.mkv' -o -iname '*.avi' -o -iname '*.mov' \)
- ▌ ✓ read-only
- ▌
- ▌ ⏎ run  r refine  ? explain  c copy  ⇥ prompt  q quit
-```
+![hm find all videos in this folder. find . -type f \\( -iname '\*.mkv' -o -iname '\*.avi' -o -iname '\*.mov' \\) is rated read-only. Keys: Enter run, r refine, ? explain, c copy, Tab prompt, q quit.](docs/menu.svg)
 
 Follow up on the last command with `hm -c`:
 
