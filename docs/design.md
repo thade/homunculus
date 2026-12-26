@@ -74,10 +74,10 @@ The menu is an inline widget on `/dev/tty`, not a full-screen TUI: stdout stays 
 | action   | behaviour                                          | used for                          |
 |----------|----------------------------------------------------|-----------------------------------|
 | `run`    | `bash -c`, after `print -s` so the command lands in history | default                  |
-| `shell`  | put on the next prompt and entered there, as if typed | `cd`, `export`, `source`, …     |
+| `shell`  | put on the next prompt and entered there, as if typed | `cd`, `export`, your aliases, … |
 | `prompt` | put on the next prompt and left there (`print -z`) | Tab, placeholders                 |
 
-What runs is what was read: the model writes bash and the parser reads bash, so bash runs it, not zsh under `emulate sh`, which is a third language. Only a command that is about the shell itself runs in zsh, and zsh may make something else of it: `echo "$a[$i]"` prints a value in bash and evaluates `$i` in zsh. So on this route a command is read-tier only if it is plain words and `&&`, `||`, `;` or `|` (`rate` in `src/hook.rs`); `cd "$(git rev-parse --show-toplevel)"` takes a `y`. A command the user enters from the prompt themselves is read by zsh as well. With `confirm = "prompt"` that is every command, so there one is read-tier only if it has none of the things that zsh is known to calculate with and bash is not (`src/zsh.rs`): `$a[$i]`, `printf %d "$i"`, `*(e:cmd:)`. Globs and `"$x"` pass. After Tab from the menu the badge is only about bash. It is entered at the prompt rather than `eval`ed in the function, where a sourced file's `typeset` would be local and `emulate sh` would break a `.zshrc`. `!` history is off and `#` comments are on for that one line, since the command is meant as shown: at a zsh prompt `cd x # a; b` runs `b`. `changes_shell` picks these out of the parse by command name, outside subshells; anything with `exit`, `set`, `trap` or `exec` in it stays in bash, since at the prompt `cd x || exit 1` would close the terminal. `eval` goes to the shell unless its code can be read and is not about the shell. `declare` and `readonly` do when, like `x=1`, they are all there is: with more after them they start a script. Aliases apply on this route, as they do to anything typed.
+What runs is what was read: the model writes bash and the parser reads bash, so bash runs it, not zsh under `emulate sh`, which is a third language. Only a command that is about the shell itself, or that needs an alias or a function of the user's, runs in zsh, and zsh may make something else of it: `echo "$a[$i]"` prints a value in bash and evaluates `$i` in zsh. So on this route a command is read-tier only if it is plain words and `&&`, `||`, `;` or `|` (`rate` in `src/hook.rs`); `cd "$(git rev-parse --show-toplevel)"` takes a `y`. A command the user enters from the prompt themselves is read by zsh as well. With `confirm = "prompt"` that is every command, so there one is read-tier only if it has none of the things that zsh is known to calculate with and bash is not (`src/zsh.rs`): `$a[$i]`, `printf %d "$i"`, `*(e:cmd:)`. Globs and `"$x"` pass. After Tab from the menu the badge is only about bash. It is entered at the prompt rather than `eval`ed in the function, where a sourced file's `typeset` would be local and `emulate sh` would break a `.zshrc`. `!` history is off and `#` comments are on for that one line, since the command is meant as shown: at a zsh prompt `cd x # a; b` runs `b`. `changes_shell` picks these out of the parse by command name, outside subshells; anything with `exit`, `set`, `trap` or `exec` in it stays in bash, since at the prompt `cd x || exit 1` would close the terminal. `eval` goes to the shell unless its code can be read and is not about the shell. `declare` and `readonly` do when, like `x=1`, they are all there is: with more after them they start a script. Aliases apply on this route, as they do to anything typed.
 
 `hm` is aliased to `noglob hm`, so an unquoted `*` or `?` in a request reaches the model.
 
@@ -110,7 +110,14 @@ Before a proposal is shown, hm checks that the programs in it are there:
 - `src/installed.rs` asks the shell that will run the command, with `command -v`, which runs nothing. That takes a few milliseconds and also knows the builtins: the bash of macOS has no `mapfile`. For `sudo`, the `sbin` folders count too.
 - With one missing, the command goes back to the model once, to use something that is installed or else to propose only the install. The menu then says that it only installs, or, if the user had named the program, that the command does without it. If one is still missing, the menu warns of that. `-n` says so on stderr.
 
-hm knows nothing of the user's aliases and functions yet. In a command for the user's own shell the warning says that the name may be one of them. What is planned is in [future.md](future.md#program-availability).
+The user's aliases and functions count too, where the user's own shell runs the command. The hook sends them with each call and `src/names.rs` reads them:
+
+- A command that needs one (`gst`, `deploy x`), where bash has nothing of that name, runs in the user's shell and not in bash. What bash does have stays with bash: with `alias ls='ls -G'`, `ls` is still the plain one.
+- Such a command is rated with its aliases written out, as the shell would: in place of the first word, again within the result, and in the next word if the alias ends in a blank. What hm cannot follow is write-wide: a global alias of zsh, one that stands for part of a command, `eval` with one of the names in it. So is a function, since hm does not read it, but for one called `cd`, `pushd` or `popd`.
+- What an alias stands for can have a secret in it. It is not shown, sent or written down, and the reason for a rating only names the alias. It comes on a file descriptor, not in the environment, where other programs could see it.
+- The model hears of one only if the request has its name in it, and then only the name.
+
+A hook from before this, in a shell that is still open, sends no names. The warning about a missing program then says that it may be one of them. What is planned is in [future.md](future.md#program-availability).
 
 ## Risk tiers
 
@@ -198,7 +205,7 @@ Three wires (`src/provider/`):
 
 0. Eval corpus: requests with expected command shape and expected risk tier, runnable against any provider. Doubles as the parser's test suite and is the only way to tell whether a prompt or model change made things worse. *Done: 40 requests in [evals/](../evals/README.md), checked by pattern and tier and never run.*
 1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start. *Done.*
-2. Risk tiers via parser: command table, indirection rounds up, no write-local yet. *Done, without alias expansion.*
+2. Risk tiers via parser: command table, indirection rounds up, no write-local yet. *Done.*
 3. zsh hook: bash for ordinary commands, the prompt for ones that change the shell, prompt handoff, history. *Done; the cursor does not go to a placeholder yet.*
 4. host.md generation + practices.md. Context bundle, tool probe and redaction are *done*, the bundle without git and disk.
 5. Sessions + `hm -c` + post-run fix menu. *Done, without history.jsonl.*

@@ -1,12 +1,14 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use clap::{ArgGroup, CommandFactory, Parser, ValueEnum, error::ErrorKind};
 
 use homunculus::config::{Config, Confirm};
 use homunculus::hook::{self, Action, Hook, Route};
 use homunculus::model::{self, Context, Proposal, Request, Step, Tier};
+use homunculus::names::Names;
 use homunculus::provider::{Event, Host, Provider};
 use homunculus::redact::{self, redact};
 use homunculus::risk::Risk;
@@ -377,6 +379,8 @@ struct Hm {
     st: Style,
     print_only: bool,
     hook: Option<Hook>,
+    /// What the hook says that the user's shell has.
+    names: Option<Rc<Names>>,
     cwd: PathBuf,
     /// `None` if this shell cannot be told from another.
     session: Option<Session>,
@@ -397,6 +401,7 @@ impl Hm {
             tty,
             print_only,
             hook,
+            names: Names::from_env().map(Rc::new),
             cwd: std::env::current_dir().unwrap_or_default(),
             session,
             time_from: None,
@@ -454,9 +459,14 @@ impl Hm {
         let Some(session) = &mut self.session else {
             return Ok(ExitCode::SUCCESS);
         };
+        let there = Route {
+            zsh: hook::is_zsh(),
+            to_prompt: true,
+            names: self.names.as_deref(),
+        };
         let entered = ran
             .as_deref()
-            .map(|cmd| (cmd, hook::prompt_tier(cmd, hook::is_zsh())));
+            .map(|cmd| (cmd, hook::prompt_tier(cmd, there)));
         let step = session.finish(id, code, entered, &self.cwd)?;
         // One that was entered at the prompt is the user's own to mend.
         if ran.is_some() {
@@ -540,11 +550,16 @@ impl Hm {
 
     fn once(&mut self, ask: &Ask) -> anyhow::Result<End> {
         let req = &ask.req;
+        let names = self.names.clone();
         let to = Route {
             zsh: self.hook.as_ref().is_some_and(|h| h.zsh),
             to_prompt: self.cfg.confirm == Confirm::Prompt,
+            names: names.as_deref(),
         };
         let mut ctx = context::build()?;
+        if let Some(names) = to.names {
+            ctx.own = names.named_in(&ask.name);
+        }
         if let (Some(_), Some(session)) = (&ask.after, &self.session) {
             ctx.session.clone_from(&session.steps);
         }
@@ -586,7 +601,7 @@ impl Hm {
             };
 
             match outcome {
-                Outcome::Run(cmd) => return self.run(ask, &cmd, risk.tier),
+                Outcome::Run(cmd) => return self.run(ask, &cmd, risk.tier, to),
                 Outcome::Prompt(cmd) => {
                     self.leave_at_prompt(ask, &cmd, risk.tier)?;
                     return Ok(End::Done(ExitCode::SUCCESS));
@@ -628,8 +643,8 @@ impl Hm {
         p.warnings.insert(0, warning);
     }
 
-    fn run(&mut self, ask: &Ask, cmd: &str, tier: Tier) -> anyhow::Result<End> {
-        let action = Action::to_run(cmd);
+    fn run(&mut self, ask: &Ask, cmd: &str, tier: Tier, to: Route) -> anyhow::Result<End> {
+        let action = Action::to_run(cmd, to);
         let hook = self.hook.take();
         let hooked = hook.is_some();
         // What is entered at the prompt is known once it has been: the hook

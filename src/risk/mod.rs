@@ -10,6 +10,7 @@ mod table;
 mod word;
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use tree_sitter::{Node, Parser, Tree};
 
@@ -55,7 +56,7 @@ const MAX_DEPTH: usize = 200;
 /// `sort <a> b` writes to `b`, which is what runs if the user enters it
 /// without filling in `<a>`.
 pub fn of(p: &Proposal) -> Risk {
-    let filled = assess(&fill(&p.command, &p.placeholders, false, "x"));
+    let filled = assess(&filled(p));
     let mut risk = assess(&fill(&p.command, &p.placeholders, true, "x"));
     if risk.tier <= filled.tier {
         return filled;
@@ -64,6 +65,11 @@ pub fn of(p: &Proposal) -> Risk {
         *why = format!("{why} until its gaps are filled in");
     }
     risk
+}
+
+/// The command with its gaps filled in with something harmless.
+pub fn filled(p: &Proposal) -> String {
+    fill(&p.command, &p.placeholders, false, "x")
 }
 
 /// The command with `word` in place of each gap; with `harmless`, only of
@@ -1288,6 +1294,55 @@ fn quote(s: &str) -> String {
     } else {
         format!("`{s}`")
     }
+}
+
+/// A name that the shell itself looks up, among its functions and all.
+pub(crate) struct Call {
+    /// Where it is, and the words after it.
+    pub at: Range<usize>,
+    pub args: Vec<Range<usize>>,
+    /// Without its quotes, if it is known.
+    pub name: Option<String>,
+    /// Whether it can be an alias here, if it has no quotes.
+    pub alias: bool,
+}
+
+/// All of them on a line, in order. `None` if hm cannot fully read it.
+pub(crate) fn called(cmd: &str) -> Option<Vec<Call>> {
+    let tree = parse(cmd).filter(|t| !t.root_node().has_error())?;
+    let mut calls = vec![];
+    let mut todo = vec![tree.root_node()];
+    while let Some(n) = todo.pop() {
+        todo.extend((0..n.child_count()).filter_map(|i| n.child(i)));
+        if n.kind() != "command" {
+            continue;
+        }
+        let words = words_of(n);
+        let mut alias = true;
+        for (i, w) in words.iter().enumerate() {
+            let name = Word::read(*w, cmd).fixed().map(str::to_owned);
+            let args = words[i + 1..].iter().map(Node::byte_range).collect();
+            let before = matches!(name.as_deref(), Some("time" | "noglob" | "nocorrect"));
+            // `time -p x`
+            if i > 0 && name.as_deref().is_some_and(|n| n.starts_with('-')) {
+                continue;
+            }
+            let at = w.byte_range();
+            let noglob = name.as_deref() == Some("noglob");
+            calls.push(Call {
+                at,
+                args,
+                name,
+                alias,
+            });
+            alias &= !noglob;
+            if !before {
+                break;
+            }
+        }
+    }
+    calls.sort_by_key(|c| c.at.start);
+    Some(calls)
 }
 
 /// What a command does in the shell itself, not in a subshell or a

@@ -7,7 +7,8 @@ use std::process::{Command, Output, Stdio};
 use crate::context;
 use crate::hook::{self, Route};
 use crate::model::Proposal;
-use crate::risk::programs;
+use crate::names::Names;
+use crate::risk::programs::{self, Program};
 
 /// Prints those of its arguments that it would not know as a command. That
 /// runs none of them.
@@ -21,39 +22,70 @@ const ROOT_PATH: &str = "/usr/local/sbin:/usr/sbin:/sbin";
 pub fn missing(p: &Proposal, to: Route) -> Vec<String> {
     let users = hook::for_users_shell(&p.command, to);
     let needed = programs::needed(p);
-    // `nvm` and its like are functions of the user's shell.
+    // `nvm` and its like are functions of the user's shell. Without a list of
+    // those it is taken to be there.
+    let own = |p: &Program| match to.names {
+        Some(names) => p.direct && names.has(&p.name),
+        None => hook::acts_on_shell(&p.name),
+    };
     let names: Vec<_> = needed
         .iter()
+        .filter(|p| !users || !own(p))
         .map(|p| p.name.as_str())
-        .filter(|name| !users || !hook::acts_on_shell(name))
         .collect();
+    let mut missing: Vec<String> = vec![];
+    for name in unknown(&names, users && to.zsh) {
+        let root = needed.iter().any(|p| p.name == name && p.root);
+        if (root && !context::installed(&[&name], ROOT_PATH.as_ref()).is_empty())
+            || missing.contains(&name)
+        {
+            continue;
+        }
+        missing.push(name);
+    }
+    missing
+}
+
+/// Whether the command needs an alias or a function of the user's, where bash
+/// has nothing of that name.
+pub fn needs_own(cmd: &str, names: &Names) -> bool {
+    let p = Proposal {
+        command: cmd.into(),
+        explanation: String::new(),
+        warnings: vec![],
+        placeholders: vec![],
+    };
+    let needed = programs::needed(&p);
+    let own: Vec<_> = needed
+        .iter()
+        .filter(|p| p.direct && names.has(&p.name))
+        .map(|p| p.name.as_str())
+        .collect();
+    !unknown(&own, false).is_empty()
+}
+
+/// Those of the names that a shell does not know as a command.
+fn unknown(names: &[&str], zsh: bool) -> Vec<String> {
     if names.is_empty() {
         return vec![];
     }
-    let shells: &[(&str, &[&str])] = if users && to.zsh {
+    let shells: &[(&str, &[&str])] = if zsh {
         &[("zsh", &["-f"])]
     } else {
         // As `run` has it.
         &[("bash", &[]), ("sh", &[])]
     };
-    let Some(out) = shells.iter().find_map(|(sh, args)| {
-        let out = ask(sh, args, &names);
+    let out = shells.iter().find_map(|(sh, args)| {
+        let out = ask(sh, args, names);
         out.ok().filter(|out| out.status.success())
-    }) else {
-        return vec![];
-    };
-    let out = String::from_utf8_lossy(&out.stdout);
-    let mut missing: Vec<String> = vec![];
-    for name in out.lines() {
-        let root = needed.iter().any(|p| p.name == name && p.root);
-        if (root && !context::installed(&[name], ROOT_PATH.as_ref()).is_empty())
-            || missing.iter().any(|m| m == name)
-        {
-            continue;
-        }
-        missing.push(name.to_owned());
-    }
-    missing
+    });
+    out.map(|out| {
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn ask(shell: &str, args: &[&str], names: &[&str]) -> io::Result<Output> {
@@ -83,7 +115,7 @@ pub fn warning(names: &[String], p: &Proposal, to: Route) -> String {
         [_] => ("was", "it is an alias or a function"),
         _ => ("were", "they are aliases or functions"),
     };
-    if hook::for_users_shell(&p.command, to) {
+    if to.names.is_none() && hook::for_users_shell(&p.command, to) {
         format!("{what} {was} not found here: this works only if {it} of yours")
     } else {
         format!("{what} {was} not found here, so this is likely to fail")
@@ -126,8 +158,8 @@ mod tests {
     #[test]
     fn functions_of_the_users_shell_are_not_missing_there() {
         let prompt = Route {
-            zsh: false,
             to_prompt: true,
+            ..Route::default()
         };
         assert_eq!(missing_in("nvm use 20", Route::default()), "");
         assert_eq!(missing_in("nvm use 20", prompt), "");
@@ -156,6 +188,7 @@ mod tests {
             Route {
                 zsh: true,
                 to_prompt,
+                names: None,
             },
         );
         assert!(two.contains("only if they are aliases"), "{two}");

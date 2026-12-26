@@ -24,6 +24,8 @@ pub struct Context {
     pub git: Option<String>,
     pub disk: Option<String>,
     pub tools: Vec<String>,
+    /// Aliases and functions of the user's that the request has the name of.
+    pub own: Vec<String>,
 }
 
 /// What the model sends back

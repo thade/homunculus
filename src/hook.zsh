@@ -48,8 +48,26 @@ function hm {
 # Runs the binary and sets _hm_out and _hm_code of the function above.
 function _hm_ask {
   # stdout stays the caller's, so `hm -n … | …` works.
-  { _hm_out=$(HM_HOOK_FD=3 HM_HOOK_SHELL=zsh HM_SESSION=$_hm_session command hm "$@" 3>&1 1>&4 4>&-) } 4>&1
+  { _hm_out=$(HM_HOOK_FD=3 HM_HOOK_SHELL=zsh HM_SESSION=$_hm_session HM_NAMES_FD=5 command hm "$@" 3>&1 1>&4 4>&- 5< <(_hm_names)) } 4>&1
   _hm_code=$?
+}
+
+# The aliases and functions here, for what they make of a command. On a file
+# descriptor, as an alias can have a secret in it that nobody else should see
+# in the environment.
+function _hm_names {
+  local k v on=
+  [[ ! -o aliases ]] || on=1
+  emulate -L zsh
+  exec 2>/dev/null
+  zmodload zsh/parameter || return
+  (( ! ${#functions} )) || builtin print -rN -- f${^${(@k)functions}}
+  if [[ -n $on ]]; then
+    for k v in "${(@kv)aliases}"; do builtin print -rN -- "a$k=$v"; done
+    for k in "${(@k)galiases}"; do builtin print -rN -- "g$k"; done
+    for k in "${(@k)saliases}"; do builtin print -rN -- "s$k"; done
+  fi
+  builtin print -rN -- .
 }
 
 # Tells hm how a command it handed over ended. After a failure hm may ask what
@@ -105,7 +123,7 @@ function _hm_done {
   add-zsh-hook -d precmd _hm_done
   _hm_comments_off
   [[ -z $_hm_ran || -z $_hm_ran_step ]] ||
-    HM_RAN=$_hm_ran HM_HOOK_SHELL=zsh HM_SESSION=$_hm_session command hm --exit $code --step $_hm_ran_step
+    HM_RAN=$_hm_ran HM_HOOK_SHELL=zsh HM_SESSION=$_hm_session HM_NAMES_FD=5 command hm --exit $code --step $_hm_ran_step 5< <(_hm_names)
 }
 
 function _hm_comments_off {

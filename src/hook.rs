@@ -7,7 +7,9 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{FromRawFd, RawFd};
 
+use crate::installed;
 use crate::model::{Proposal, Tier};
+use crate::names::Names;
 use crate::risk::{self, Risk};
 use crate::zsh;
 
@@ -37,8 +39,8 @@ pub enum Action {
 
 impl Action {
     /// How to run a command the user has confirmed.
-    pub fn to_run(cmd: &str) -> Self {
-        if changes_shell(cmd) {
+    pub fn to_run(cmd: &str, to: Route) -> Self {
+        if changes_shell(cmd) || uses_own(cmd, to) {
             Self::Shell
         } else {
             Self::Run
@@ -136,40 +138,51 @@ const SCRIPT_ONLY: &[&str] = &["exit", "return", "logout", "set", "shopt", "trap
 
 /// What a command goes to from the menu.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct Route {
+pub struct Route<'a> {
     /// The user's shell is zsh, and there is a hook in it.
     pub zsh: bool,
     /// Whatever it is, it is left at the prompt for the user to enter.
     pub to_prompt: bool,
+    /// The aliases and functions there, if the hook sent them.
+    pub names: Option<&'a Names>,
 }
 
 /// The risk of a proposal. It is rated as bash reads it, and bash is what runs
 /// it, but for one that is about the shell itself or is left at the prompt:
-/// that is entered as it is, and in zsh it means what zsh makes of it. One that
-/// hm enters has to be plainly the same there. One that the user does is
-/// held to less, or every glob would need a `y`.
+/// that is entered as it is, and there it means what the user's shell makes of
+/// it. One that hm enters has to be plainly the same in zsh. One that the user
+/// does is held to less, or every glob would need a `y`.
 pub fn rate(p: &Proposal, to: Route) -> Risk {
     let risk = risk::of(p);
+    if !for_users_shell(&p.command, to) {
+        return risk;
+    }
     let cmd = &p.command;
-    let differs = to.zsh
-        && risk.tier == Tier::Read
-        && if to.to_prompt {
-            zsh::may_do_more(cmd)
-        } else {
-            changes_shell(cmd) && !same_in_zsh(cmd)
-        };
-    in_shell(risk, differs)
+    let differs = if to.to_prompt {
+        zsh::may_do_more(cmd)
+    } else {
+        !same_in_zsh(cmd)
+    };
+    let filled = risk::filled(p);
+    in_shell(risk, &filled, filled != *cmd, differs, to)
 }
 
 /// The tier of a line that was entered at the prompt of the user's shell. A
 /// follow-up goes by this, so it says what the line does and not how sure hm
 /// is of it.
-pub fn prompt_tier(cmd: &str, zsh: bool) -> Tier {
-    in_shell(risk::assess(cmd), zsh && zsh::may_do_more(cmd)).tier
+pub fn prompt_tier(cmd: &str, to: Route) -> Tier {
+    in_shell(risk::assess(cmd), cmd, false, zsh::may_do_more(cmd), to).tier
 }
 
-fn in_shell(mut risk: Risk, differs: bool) -> Risk {
-    if risk.tier == Tier::Read && differs {
+/// `differs` is whether zsh may read the line in its own way. What an alias
+/// stands for is the user's own zsh, and held to less.
+fn in_shell(risk: Risk, line: &str, gaps: bool, differs: bool, to: Route) -> Risk {
+    let (mut risk, full) = match to.names {
+        Some(names) => names.rate(risk, line, gaps),
+        None => (risk, None),
+    };
+    let differs = differs || full.is_some_and(|full| zsh::may_do_more(&full));
+    if to.zsh && risk.tier == Tier::Read && differs {
         risk.raise(
             Tier::WriteWide,
             "runs in zsh, which may not read it as hm did",
@@ -197,7 +210,17 @@ fn same_in_zsh(cmd: &str) -> bool {
 /// Whether the user's own shell is what the command goes to, with their aliases
 /// and functions.
 pub fn for_users_shell(cmd: &str, to: Route) -> bool {
-    to.to_prompt || changes_shell(cmd)
+    to.to_prompt || changes_shell(cmd) || uses_own(cmd, to)
+}
+
+/// Whether a command runs an alias or a function of the user's that bash could
+/// not. A script would close their terminal, so that stays with bash.
+fn uses_own(cmd: &str, to: Route) -> bool {
+    let script = || {
+        risk::outer(cmd).is_none_or(|o| o.names.iter().any(|n| SCRIPT_ONLY.contains(&n.as_str())))
+    };
+    to.names
+        .is_some_and(|names| installed::needs_own(cmd, names) && !script())
 }
 
 /// Whether a program is the shell's own, or a function that is defined there.
@@ -222,6 +245,12 @@ pub fn changes_shell(cmd: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ZSH: Route = Route {
+        zsh: true,
+        to_prompt: true,
+        names: None,
+    };
 
     #[test]
     fn commands_for_the_users_own_shell() {
@@ -267,7 +296,15 @@ mod tests {
                 placeholders: vec![],
             };
             let to_prompt = false;
-            super::rate(&p, Route { zsh, to_prompt }).tier
+            super::rate(
+                &p,
+                Route {
+                    zsh,
+                    to_prompt,
+                    names: None,
+                },
+            )
+            .tier
         };
         for cmd in [
             "cd ~/Downloads",
@@ -300,7 +337,7 @@ mod tests {
             "path=.",
             "rm x",
         ] {
-            assert!(prompt_tier(cmd, true) >= Tier::WriteWide, "{cmd}");
+            assert!(prompt_tier(cmd, ZSH) >= Tier::WriteWide, "{cmd}");
             let p = Proposal {
                 command: cmd.into(),
                 explanation: String::new(),
@@ -308,12 +345,22 @@ mod tests {
                 placeholders: vec![],
             };
             let to_prompt = true;
-            let at = |zsh| super::rate(&p, Route { zsh, to_prompt }).tier;
+            let at = |zsh| {
+                super::rate(
+                    &p,
+                    Route {
+                        zsh,
+                        to_prompt,
+                        names: None,
+                    },
+                )
+                .tier
+            };
             assert!(at(true) >= Tier::WriteWide, "{cmd}");
             assert_eq!(at(false), risk::assess(cmd).tier, "{cmd}");
         }
         for cmd in ["ls *.txt", "grep -c x \"$HOME/f\"", "ls 2>/dev/null"] {
-            assert_eq!(prompt_tier(cmd, true), Tier::Read, "{cmd}");
+            assert_eq!(prompt_tier(cmd, ZSH), Tier::Read, "{cmd}");
         }
         // bash runs these, or the whole of it.
         assert_eq!(rate("cd . ; echo \"$x\"", false), Tier::Read);
@@ -376,7 +423,10 @@ mod tests {
             "run\nfor f in *; do\n  echo \"$f\"\ndone"
         );
         assert_eq!(sent(Action::Prompt, "ls").unwrap(), "prompt\nls");
-        assert_eq!(sent(Action::to_run("cd /"), "cd /").unwrap(), "shell\ncd /");
+        assert_eq!(
+            sent(Action::to_run("cd /", Route::default()), "cd /").unwrap(),
+            "shell\ncd /"
+        );
         assert!(sent(Action::Run, "ls \0 rm").is_err());
         for blank in ["", " ", "\n", " \n\t\n"] {
             assert!(sent(Action::Run, blank).is_err(), "{blank:?}");

@@ -15,6 +15,8 @@ pub struct Program {
     pub name: String,
     /// It is run with sudo, which may look in more places.
     pub root: bool,
+    /// The shell itself runs it, so it can be a function or an alias.
+    pub direct: bool,
 }
 
 /// Those that run another program and leave the names of programs alone.
@@ -61,6 +63,8 @@ struct Search {
     /// It goes on after that.
     more: bool,
     root: bool,
+    /// Another program runs what is being read.
+    indirect: bool,
     depth: usize,
 }
 
@@ -148,7 +152,10 @@ impl Search {
         } else if matches!(name, "sh" | "bash" | "dash") {
             match table::shell_code(args) {
                 table::Code::At(i) if args[i].fixed().is_some() => {
-                    self.inner(|s| s.code(&args[i].text));
+                    self.inner(|s| {
+                        s.indirect = true;
+                        s.code(&args[i].text);
+                    });
                 }
                 // A script, which can do anything.
                 _ => self.ended = true,
@@ -157,7 +164,10 @@ impl Search {
             self.found_by(name, args);
         } else if name == "xargs" {
             match table::xargs(args) {
-                Some(x) => self.inner(|s| s.command(&args[x.program..])),
+                Some(x) => self.inner(|s| {
+                    s.indirect = true;
+                    s.command(&args[x.program..]);
+                }),
                 None => self.mention(args),
             }
         } else if RUNNERS.contains(&name) {
@@ -193,6 +203,7 @@ impl Search {
         self.mention(own);
         self.inner(|s| {
             s.root |= matches!(name, "sudo" | "doas");
+            s.indirect |= !matches!(name, "time" | "noglob" | "nocorrect");
             match inner[0].fixed() {
                 Some(line) if line.contains(char::is_whitespace) => s.code(&join(inner)),
                 _ => s.command(inner),
@@ -213,7 +224,10 @@ impl Search {
             rest = &rest[at + 1..];
             let end = rest.iter().position(|w| is(w, &[";", "+"]));
             let (inner, after) = rest.split_at(end.unwrap_or(rest.len()));
-            self.inner(|s| s.command(inner));
+            self.inner(|s| {
+                s.indirect = true;
+                s.command(inner);
+            });
             rest = after;
         }
         self.mention(rest);
@@ -224,11 +238,11 @@ impl Search {
             self.ended = true;
             return;
         }
-        let root = self.root;
+        let (root, indirect) = (self.root, self.indirect);
         self.depth += 1;
         read(self);
         self.depth -= 1;
-        self.root = root;
+        (self.root, self.indirect) = (root, indirect);
     }
 
     fn add(&mut self, path: &str) {
@@ -236,6 +250,7 @@ impl Search {
         let program = Program {
             name: path.to_owned(),
             root: self.root,
+            direct: !self.indirect,
         };
         // One in this folder may well be made by the command itself.
         let relative = path.contains('/') && !path.starts_with('/');
@@ -317,6 +332,15 @@ mod tests {
         let found = needed(&proposal("sudo a; b", &[]));
         let root: Vec<_> = found.iter().map(|p| p.root).collect();
         assert_eq!(root, [false, true, false]);
+        let found = needed(&proposal(
+            "time a; xargs b; env c; eval d; bash -c e; f",
+            &[],
+        ));
+        let direct = found.iter().filter(|p| p.direct).map(|p| p.name.as_str());
+        assert_eq!(
+            direct.collect::<Vec<_>>(),
+            ["time", "a", "xargs", "env", "eval", "d", "bash", "f"]
+        );
     }
 
     #[test]

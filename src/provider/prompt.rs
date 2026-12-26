@@ -73,6 +73,15 @@ pub fn system(ctx: &Context, protocol: &str, lookups: bool) -> String {
     if let Some(disk) = &ctx.disk {
         let _ = writeln!(s, "disk: {disk}");
     }
+    if !ctx.own.is_empty() {
+        let _ = writeln!(
+            s,
+            "\n# The user's own commands\nThe user's shell has an alias or a function called: {}. \
+             It counts as installed. Run it by that name if that is what the request means, \
+             and not if it is only a word there.",
+            ctx.own.join(" ")
+        );
+    }
     if !ctx.session.is_empty() {
         s.push_str("\n# Recent steps (most recent last)\n");
         for st in &ctx.session {

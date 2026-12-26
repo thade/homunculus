@@ -4,6 +4,7 @@ pub mod failure;
 pub mod hook;
 pub mod installed;
 pub mod model;
+pub mod names;
 pub mod provider;
 pub mod redact;
 pub mod risk;

@@ -38,6 +38,9 @@ proposal PAIR "echo one=\$((10+1))\necho two=\$((20+2))"
 proposal FAIL {echo try=$((60+6)); [ -e "$HOME/mark" ] || { touch "$HOME/mark"; false || exit 3; }}
 proposal BADCD {cd /nonexistent}
 proposal BLANK "\n"
+proposal ALIAS {hmhi there}
+proposal OWN {hmhi x && hmfn 40}
+proposal NOTOWN {hm-no-such x}
 proposal TRAP {echo up=$((70+7)); sleep 5}
 # A file whose `declare` must reach the session.
 set env(HM_SRC) [exec mktemp]
@@ -260,6 +263,41 @@ need "was stopped"
 need "ready> "
 send "\$HM_BASH -c 'eval \"\$(command hm --init bash)\"; hm --fix'\r"
 need "not run anything"
+need "ready> "
+
+# An alias is known, rated by what it stands for, and run in this shell. What
+# it stands for is written down nowhere.
+send "alias hmhi='echo hi=\$((30+3)) hunter2'; hmfn() { HM_F=\$((\$1+4)); }\r"
+need "ready> "
+send "HM_FAKE_PROPOSAL=\$ALIAS hm what is this\r"
+expect {
+    -ex "not found" { puts "\nbash_hook.sh: an alias was not known"; exit 1 }
+    -ex "drawn" {}
+    timeout { puts "\nbash_hook.sh: no menu for an alias"; exit 1 }
+}
+need "quit"
+send "\r"
+need "hi=33 hunter2 there"
+need "ready> "
+last {"executed":"hmhi there"} {"exit_code":0}
+if {![catch {exec grep -r hunter2 $env(HOME)/.homunculus}]} {
+    puts "\nbash_hook.sh: hm wrote down what an alias stands for"
+    exit 1
+}
+# A function can do anything, and what it sets stays.
+send "HM_FAKE_PROPOSAL=\$OWN hm what is this\r"
+need "runs your function `hmfn`"
+need "quit"
+send "y"
+need "hi=33"
+need "ready> "
+send "echo f=\$HM_F\r"
+need "f=44"
+need "ready> "
+send "HM_FAKE_PROPOSAL=\$NOTOWN hm what is this\r"
+need "so this is likely to fail"
+need "quit"
+send "q"
 need "ready> "
 
 # q does nothing, and -n still prints to a pipe.
