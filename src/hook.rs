@@ -9,6 +9,7 @@ use std::os::fd::{FromRawFd, RawFd};
 
 use crate::model::{Proposal, Tier};
 use crate::risk::{self, Risk};
+use crate::zsh;
 
 /// What `hm --init zsh` prints.
 pub const ZSH: &str = include_str!("hook.zsh");
@@ -133,23 +134,42 @@ const SHELL_STATE: &[&str] = &[
 /// user's prompt would close their terminal.
 const SCRIPT_ONLY: &[&str] = &["exit", "return", "logout", "set", "shopt", "trap", "exec"];
 
+/// What a command goes to from the menu.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Route {
+    /// The user's shell is zsh, and there is a hook in it.
+    pub zsh: bool,
+    /// Whatever it is, it is left at the prompt for the user to enter.
+    pub to_prompt: bool,
+}
+
 /// The risk of a proposal. It is rated as bash reads it, and bash is what runs
-/// it, but for one that is about the shell itself: that is entered as it is,
-/// and with `zsh` it means what zsh makes of it.
-pub fn rate(p: &Proposal, zsh: bool) -> Risk {
+/// it, but for one that is about the shell itself or is left at the prompt:
+/// that is entered as it is, and in zsh it means what zsh makes of it. One that
+/// hm enters has to be plainly the same there. One that the user does is
+/// held to less, or every glob would need a `y`.
+pub fn rate(p: &Proposal, to: Route) -> Risk {
     let risk = risk::of(p);
-    let in_zsh = zsh && risk.tier == Tier::Read && changes_shell(&p.command);
-    in_shell(risk, &p.command, in_zsh)
+    let cmd = &p.command;
+    let differs = to.zsh
+        && risk.tier == Tier::Read
+        && if to.to_prompt {
+            zsh::may_do_more(cmd)
+        } else {
+            changes_shell(cmd) && !same_in_zsh(cmd)
+        };
+    in_shell(risk, differs)
 }
 
-/// A line actually entered at the prompt runs in that shell, even if
-/// the menu would have run the original proposal in a separate bash.
+/// The tier of a line that was entered at the prompt of the user's shell. A
+/// follow-up goes by this, so it says what the line does and not how sure hm
+/// is of it.
 pub fn prompt_tier(cmd: &str, zsh: bool) -> Tier {
-    in_shell(risk::assess(cmd), cmd, zsh).tier
+    in_shell(risk::assess(cmd), zsh && zsh::may_do_more(cmd)).tier
 }
 
-fn in_shell(mut risk: Risk, cmd: &str, zsh: bool) -> Risk {
-    if risk.tier == Tier::Read && zsh && !same_in_zsh(cmd) {
+fn in_shell(mut risk: Risk, differs: bool) -> Risk {
+    if risk.tier == Tier::Read && differs {
         risk.raise(
             Tier::WriteWide,
             "runs in zsh, which may not read it as hm did",
@@ -235,7 +255,8 @@ mod tests {
                 warnings: vec![],
                 placeholders: vec![],
             };
-            super::rate(&p, zsh).tier
+            let to_prompt = false;
+            super::rate(&p, Route { zsh, to_prompt }).tier
         };
         for cmd in [
             "cd ~/Downloads",
@@ -261,7 +282,27 @@ mod tests {
             "cd \"$(git rev-parse --show-toplevel)\"",
         ] {
             assert_eq!(rate(cmd, true), Tier::WriteWide, "{cmd}");
+        }
+        for cmd in [
+            "i='arr[$(touch x)]'; echo \"$arr[$i]\"",
+            "printf %d 'a[$(touch x)]'",
+            "path=.",
+            "rm x",
+        ] {
             assert!(prompt_tier(cmd, true) >= Tier::WriteWide, "{cmd}");
+            let p = Proposal {
+                command: cmd.into(),
+                explanation: String::new(),
+                warnings: vec![],
+                placeholders: vec![],
+            };
+            let to_prompt = true;
+            let at = |zsh| super::rate(&p, Route { zsh, to_prompt }).tier;
+            assert!(at(true) >= Tier::WriteWide, "{cmd}");
+            assert_eq!(at(false), risk::assess(cmd).tier, "{cmd}");
+        }
+        for cmd in ["ls *.txt", "grep -c x \"$HOME/f\"", "ls 2>/dev/null"] {
+            assert_eq!(prompt_tier(cmd, true), Tier::Read, "{cmd}");
         }
         // bash runs these, or the whole of it.
         assert_eq!(rate("cd . ; echo \"$x\"", false), Tier::Read);

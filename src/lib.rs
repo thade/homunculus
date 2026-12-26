@@ -9,3 +9,4 @@ pub mod risk;
 pub mod run;
 pub mod session;
 pub mod ui;
+mod zsh;

@@ -122,7 +122,12 @@ impl Session {
                 return Ok(None);
             }
             step.executed = Some(redact(ran));
-            step.tier = tier;
+            // What hm entered itself keeps the tier that the user saw.
+            step.tier = if step.action == Action::Run {
+                step.tier.max(tier)
+            } else {
+                tier
+            };
             // It may have been a `cd`, and what follows starts from there.
             step.cwd = tidy(cwd);
         }
@@ -222,9 +227,10 @@ fn tidy(cwd: &Path) -> PathBuf {
 }
 
 /// Whether what was entered is the command that was left at the prompt, with
-/// changes or without: it names the same first program.
+/// changes or without: it names the same first program. `command` is as it was
+/// kept, without its secrets.
 fn same_program(command: &str, ran: &str) -> bool {
-    command == ran
+    command == redact(ran)
         || risk::first_program(command)
             .is_some_and(|program| risk::first_program(ran).as_ref() == Some(&program))
 }
@@ -382,6 +388,50 @@ mod tests {
         assert!(!same_program("$cmd a", "$other a"));
         assert!(same_program("export X=1", "export X=2"));
         assert!(same_program("a=1", "a=1"));
+        for (left, ran) in [
+            (
+                "for f in <dir>/*; do echo $f; done",
+                "for f in src/*; do echo $f; done",
+            ),
+            (
+                "while read -r x; do echo $x; done < <file>",
+                "while read -r x; do echo $x; done < f",
+            ),
+            (
+                "if [ -f <file> ]; then cat <file>; fi",
+                "if [ -f a ]; then cat a; fi",
+            ),
+            ("(cd <dir> && ls)", "(cd /tmp && ls -l)"),
+            ("{ ls <dir>; pwd; }", "{ ls /; pwd; }"),
+            ("[ -f <file> ] && echo yes", "[ -f a ] && echo yes"),
+            ("TOKEN=<token>", "TOKEN=abc"),
+        ] {
+            assert!(same_program(left, ran), "{left}");
+        }
+        for ran in [
+            "ls",
+            "for f in *; do rm $f; done",
+            "while true; do echo; done",
+            "(echo)",
+        ] {
+            assert!(
+                !same_program("for f in <dir>/*; do echo $f; done", ran),
+                "{ran}"
+            );
+        }
+        assert!(!same_program("A=<x>", "B=1"));
+    }
+
+    #[test]
+    fn a_line_with_a_secret_is_known_again() {
+        for cmd in [
+            "API_KEY=a1b2c3d4e5f6",
+            "for u in a b; do curl -H \"X-Api-Key: a1b2c3d4\" h/$u; done",
+        ] {
+            let kept = redact(cmd);
+            assert_ne!(kept, cmd);
+            assert!(same_program(&kept, cmd), "{kept}");
+        }
     }
 
     #[test]

@@ -63,7 +63,7 @@ One file per terminal. The id is `$$`, the tty name and a random number, set by 
 
 `command` is what the model proposed. `executed` is what the shell ran: the same for `run`, the line as entered for `prompt` and for a command such as `cd`, or `null` if that is not known. `cwd` is where it ran, or for those entered at the prompt, where the shell was after. `tier` is of what ran. `exit_code` is `null` while the command runs and after Ctrl-C. `hm -c` builds only on steps with a known `executed` and a matching `cwd`. There is no output field; nothing is captured.
 
-The step starts with the tier shown in the menu. When the hook reports a line entered at the prompt, it passes `HM_HOOK_SHELL` so hm can rate that line in the shell that ran it. An edited line counts only if hm can identify the same first program, allowing local wrappers such as `sudo`.
+The step starts with the tier shown in the menu. When the hook reports a line entered at the prompt, it passes `HM_HOOK_SHELL` so hm can rate that line in the shell that ran it: `ls *.txt` only reads in zsh too, `echo $a[$i]` may not. An edited line counts only if hm can identify the same first program, allowing local wrappers such as `sudo`, and for a loop or a group the same kind of it as well.
 
 `request`, `command`, `executed` and `cwd` are passed through redaction before they are written.
 

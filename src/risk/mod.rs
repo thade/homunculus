@@ -1361,13 +1361,62 @@ pub(crate) fn outer(cmd: &str) -> Option<Outer> {
     Some(out)
 }
 
-/// The first program on a line left for editing. Only the beginning has
-/// to parse: a gap such as the one in `ls <dir>` can leave a stray `>`.
+/// The first program on a line left for editing, after what it is in: `for
+/// echo`, `( cd`. Only the beginning has to parse: a gap such as the one in
+/// `ls <dir>` can leave a stray `>`. Inside a loop that breaks more, so there
+/// it is read with its gaps filled in.
 /// Never search later commands, arguments or substitutions for a match.
 pub(crate) fn first_program(cmd: &str) -> Option<String> {
+    first_of(cmd).or_else(|| first_of(&no_gaps(cmd)))
+}
+
+/// The line with a word in place of all that looks like a gap, `<name>`.
+fn no_gaps(cmd: &str) -> String {
+    let mut out = String::new();
+    let mut rest = cmd;
+    while let Some((before, after)) = rest.split_once('<') {
+        out.push_str(before);
+        let plain = |c: char| c.is_alphanumeric() || " _-./".contains(c);
+        let name = after
+            .split_once('>')
+            .filter(|(name, _)| name.starts_with(char::is_alphanumeric) && name.chars().all(plain));
+        rest = if let Some((_, after)) = name {
+            out.push('x');
+            after
+        } else {
+            out.push('<');
+            after
+        };
+    }
+    out + rest
+}
+
+fn first_of(cmd: &str) -> Option<String> {
     let tree = parse(cmd)?;
     let mut node = tree.root_node();
+    let mut around = String::new();
     loop {
+        // What a loop or a group starts with, and then the first of what is in it.
+        if matches!(
+            node.kind(),
+            "for_statement"
+                | "while_statement"
+                | "if_statement"
+                | "subshell"
+                | "compound_statement"
+        ) {
+            around += &cmd[node.child(0)?.byte_range()];
+            around.push(' ');
+            let mut cursor = node.walk();
+            let inside = match node.child_by_field_name("body") {
+                Some(body) if node.kind() == "for_statement" => body.named_child(0),
+                _ => node
+                    .named_children(&mut cursor)
+                    .find(|c| c.kind() != "comment"),
+            };
+            node = inside?;
+            continue;
+        }
         node = match node.kind() {
             "program" | "list" | "pipeline" | "negated_command" => {
                 let mut cursor = node.walk();
@@ -1375,8 +1424,9 @@ pub(crate) fn first_program(cmd: &str) -> Option<String> {
                     .find(|c| c.kind() != "comment")?
             }
             "redirected_statement" => node.child_by_field_name("body")?,
-            "declaration_command" | "unset_command" => {
-                return Some(cmd[node.child(0)?.byte_range()].to_owned());
+            // `export`, `[`, or the name in `x=1`.
+            "declaration_command" | "unset_command" | "test_command" | "variable_assignment" => {
+                return Some(around + &cmd[node.child(0)?.byte_range()]);
             }
             "command" => break,
             _ => return None,
@@ -1400,7 +1450,7 @@ pub(crate) fn first_program(cmd: &str) -> Option<String> {
             base,
             "sudo" | "doas" | "env" | "command" | "builtin" | "time" | "nice" | "nohup"
         ) {
-            return Some(name.to_owned());
+            return Some(around + name);
         }
         let at = table::wrapper(base)?.inner(args)?;
         for flag in &args[..at] {

@@ -159,7 +159,7 @@ sleep 0.3
 send "1\r"
 need "wow!tab=551"
 need "ready> "
-last {"action":"prompt"} {"executed":"echo \"wow!tab\"=$((50+5))1"} {"exit_code":0} {"tier":"write-wide"}
+last {"action":"prompt"} {"executed":"echo \"wow!tab\"=$((50+5))1"} {"exit_code":0} {"tier":"read"}
 
 # Given up at the prompt, or changed for something else: not known to have
 # run, so there is nothing to follow up on.

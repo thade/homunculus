@@ -710,15 +710,20 @@ fn hints(
     folded: bool,
     to_prompt: bool,
 ) -> Vec<String> {
-    let action = if !p.placeholders.is_empty() {
+    let gaps = !p.placeholders.is_empty();
+    // In the order in which `decide` looks at them.
+    let action = if gaps && !to_prompt {
         ("⏎", "fill in at prompt")
     } else if folded {
         ("⏎", "show all")
     } else if to_prompt {
-        match confirm_for(tier) {
-            Confirm::Enter => ("⏎", "prompt"),
-            Confirm::Y => ("y", "prompt"),
-            Confirm::TypedYes => ("y", "prompt (type yes)"),
+        match (confirm_for(tier), gaps) {
+            (Confirm::Enter, false) => ("⏎", "prompt"),
+            (Confirm::Enter, true) => ("⏎", "fill in at prompt"),
+            (Confirm::Y, false) => ("y", "prompt"),
+            (Confirm::Y, true) => ("y", "fill in at prompt"),
+            (Confirm::TypedYes, false) => ("y", "prompt (type yes)"),
+            (Confirm::TypedYes, true) => ("y", "fill in at prompt (type yes)"),
         }
     } else {
         match confirm_for(tier) {
@@ -1890,6 +1895,33 @@ mod tests {
         );
         assert!(t.out.contains("needs y for the prompt"));
         assert!(t.out.contains("not put at the prompt"));
+    }
+
+    #[test]
+    fn prompt_mode_names_the_key_that_a_gap_needs() {
+        let mut p = Proposal {
+            command: "kill <pid>".into(),
+            placeholders: vec!["<pid>".into()],
+            ..proposal()
+        };
+        let drawn = |p: &Proposal, risk: &Risk, height, keys: &[Key], lines: &[Option<&str>]| {
+            let mut t = Scripted::new(keys, lines);
+            t.height = height;
+            let outcome = prompt(&mut t, p, risk).unwrap();
+            assert_eq!(outcome, Outcome::Prompt(p.command.clone()));
+            t.out
+        };
+        let y = Key::Char('y');
+        let out = drawn(&p, &wide(), 24, &[y], &[]);
+        assert!(out.contains("y fill in at prompt") && !out.contains("⏎"));
+        let out = drawn(&p, &Tier::Privileged.into(), 24, &[y], &[Some("yes")]);
+        assert!(out.contains("y fill in at prompt (type yes)"));
+        // A tall one is shown whole first, and says so.
+        p.command = format!("{}\nkill <pid>", tall(30).command);
+        let out = drawn(&p, &wide(), 12, &[Key::Enter, y], &[]);
+        let (first, then) = out.split_once("⏎ show all").unwrap();
+        assert!(!first.contains("fill in at prompt"));
+        assert!(then.contains("y fill in at prompt"));
     }
 
     #[test]
