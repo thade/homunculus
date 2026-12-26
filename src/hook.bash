@@ -152,7 +152,7 @@ function _hm_after {
 
 function _hm_report {
   [[ -z $_hm_left_step ]] ||
-    HM_RAN=$2 HM_SESSION=$_hm_session command hm --exit $1 --step $_hm_left_step
+    HM_RAN=$2 HM_HOOK_SHELL=bash HM_SESSION=$_hm_session command hm --exit $1 --step $_hm_left_step
 }
 
 function _hm_done {

@@ -8,14 +8,14 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::model::{Action, Step};
+use crate::model::{Action, Step, Tier};
 use crate::redact::redact;
 use crate::risk;
 
 /// The steps of one terminal. A new or unreadable one is empty.
 pub struct Session {
     path: PathBuf,
-    /// Steps kept. None means nothing is written.
+    /// Steps kept. Zero disables reading and writing.
     limit: usize,
     pub steps: Vec<Step>,
 }
@@ -53,27 +53,32 @@ fn tty_name() -> String {
 impl Session {
     pub fn load(dir: &Path, id: &str, limit: usize) -> Self {
         let path = dir.join(format!("{id}.jsonl"));
-        let steps = fs::read_to_string(&path).unwrap_or_default();
-        Self {
-            path,
-            limit,
-            // A line that does not parse is from another version, or was
-            // edited: the rest still counts.
-            steps: steps
+        // The limit may have been lowered since the last save. Apply it
+        // before a follow-up can send any history to the provider.
+        let mut steps = Vec::new();
+        if limit > 0
+            && let Ok(text) = fs::read_to_string(&path)
+        {
+            steps = text
                 .lines()
+                .rev()
                 .filter_map(|l| serde_json::from_str(l).ok())
-                .collect(),
+                .take(limit)
+                .collect();
+            steps.reverse();
         }
+        Self { path, limit, steps }
     }
 
-    /// Adds a step. `executed` is what ran, if that is known. Returns its id,
-    /// or `None` if steps are not kept.
+    /// Adds a step with the tier shown in the menu. `executed` is what ran,
+    /// if known. Returns its id, or `None` if steps are not kept.
     pub fn add(
         &mut self,
         request: &str,
         command: &str,
         executed: Option<&str>,
         action: Action,
+        tier: Tier,
         cwd: &Path,
     ) -> io::Result<Option<String>> {
         if self.limit == 0 {
@@ -89,7 +94,7 @@ impl Session {
             command: redact(command),
             executed: executed.map(redact),
             cwd: tidy(cwd),
-            tier: risk::assess(executed.unwrap_or(command)).tier,
+            tier,
             action,
             exit_code: None,
             at: utc(now.as_secs()),
@@ -98,26 +103,26 @@ impl Session {
         Ok(Some(id))
     }
 
-    /// Notes how a step ended. `ran` is what the user entered, for a command
-    /// that was left at the prompt, and `cwd` the folder the shell is in.
+    /// Notes how a step ended. `ran` is the line entered at the prompt
+    /// and its tier in that shell. `cwd` is the folder the shell is in.
     /// Returns the step, unless there is no such step.
     pub fn finish(
         &mut self,
         id: &str,
         exit_code: i32,
-        ran: Option<&str>,
+        ran: Option<(&str, Tier)>,
         cwd: &Path,
     ) -> io::Result<Option<Step>> {
         let Some(step) = self.steps.iter_mut().find(|s| s.id == id) else {
             return Ok(None);
         };
-        if let Some(ran) = ran {
+        if let Some((ran, tier)) = ran {
             // The line may have been cleared and another one typed.
             if !same_program(&step.command, ran) {
                 return Ok(None);
             }
             step.executed = Some(redact(ran));
-            step.tier = risk::assess(ran).tier;
+            step.tier = tier;
             // It may have been a `cd`, and what follows starts from there.
             step.cwd = tidy(cwd);
         }
@@ -219,11 +224,9 @@ fn tidy(cwd: &Path) -> PathBuf {
 /// Whether what was entered is the command that was left at the prompt, with
 /// changes or without: it names the same first program.
 fn same_program(command: &str, ran: &str) -> bool {
-    let word = |c: char| !(c.is_alphanumeric() || "_-./".contains(c));
-    match command.split(word).find(|w| !w.is_empty()) {
-        Some(program) => ran.split(word).any(|w| w == program),
-        None => command == ran,
-    }
+    command == ran
+        || risk::first_program(command)
+            .is_some_and(|program| risk::first_program(ran).as_ref() == Some(&program))
 }
 
 /// `2026-10-23T14:02:11Z`, from seconds since 1970.
@@ -251,7 +254,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::model::Tier;
 
     struct Dir(PathBuf);
 
@@ -273,9 +275,16 @@ mod tests {
     }
 
     fn run(s: &mut Session, cmd: &str) -> String {
-        s.add("do it", cmd, Some(cmd), Action::Run, Path::new("/w"))
-            .unwrap()
-            .unwrap()
+        s.add(
+            "do it",
+            cmd,
+            Some(cmd),
+            Action::Run,
+            risk::assess(cmd).tier,
+            Path::new("/w"),
+        )
+        .unwrap()
+        .unwrap()
     }
 
     #[test]
@@ -293,6 +302,25 @@ mod tests {
         assert_eq!(mode(&dir.0), 0o700);
         assert_eq!(mode(&dir.0.join("t.jsonl")), 0o600);
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_lower_limit_applies_before_the_next_save() {
+        let dir = Dir::new("reduced");
+        for cmd in ["date", "pwd", "ls"] {
+            run(&mut dir.open(3), cmd);
+        }
+        let path = dir.0.join("t.jsonl");
+        writeln!(File::options().append(true).open(path).unwrap(), "bad line").unwrap();
+        let s = dir.open(2);
+        assert_eq!(
+            s.steps
+                .iter()
+                .map(|s| s.command.as_str())
+                .collect::<Vec<_>>(),
+            ["pwd", "ls"]
+        );
+        assert!(dir.open(0).steps.is_empty());
     }
 
     #[test]
@@ -325,10 +353,42 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_must_still_name_the_same_program() {
+        for ran in [
+            "echo ls",
+            "echo $(ls)",
+            "pwd; ls",
+            "cat f | ls",
+            "sudo echo ls",
+            "command -v ls",
+            "command -pv ls",
+            "./sudo ls",
+            "echo 'ls -l'",
+            "x=ls other",
+            "./ls",
+        ] {
+            assert!(!same_program("ls -lah", ran), "{ran}");
+        }
+        for ran in [
+            "ls /tmp",
+            "sudo -u root ls /tmp",
+            "LC_ALL=C ls -l | head",
+            "command 'ls' /tmp",
+            "env LANG=C ls /tmp",
+        ] {
+            assert!(same_program("ls <dir>", ran), "{ran}");
+        }
+        assert!(!same_program("sudo ls", "sudo pwd"));
+        assert!(!same_program("$cmd a", "$other a"));
+        assert!(same_program("export X=1", "export X=2"));
+        assert!(same_program("a=1", "a=1"));
+    }
+
+    #[test]
     fn what_was_entered_at_the_prompt_is_what_counts() {
         let dir = Dir::new("prompt");
         let left = |s: &mut Session, cmd: &str| {
-            s.add("go", cmd, None, Action::Prompt, Path::new("/w"))
+            s.add("go", cmd, None, Action::Prompt, Tier::Read, Path::new("/w"))
                 .unwrap()
                 .unwrap()
         };
@@ -341,19 +401,24 @@ mod tests {
         );
         // Something else was typed instead.
         assert!(
-            s.finish(&id, 0, Some("git status"), Path::new("/w"))
+            s.finish(&id, 0, Some(("echo ls", Tier::Read)), Path::new("/w"))
                 .unwrap()
                 .is_none()
         );
         assert!(s.last(Path::new("/w")).is_err());
-        s.finish(&id, 0, Some("sudo ls /root"), Path::new("/w"))
-            .unwrap();
+        s.finish(
+            &id,
+            0,
+            Some(("sudo ls /root", Tier::Privileged)),
+            Path::new("/w"),
+        )
+        .unwrap();
         let step = s.last(Path::new("/w")).unwrap();
         assert_eq!(step.executed.as_deref(), Some("sudo ls /root"));
         assert_eq!(step.tier, Tier::Privileged);
         // After a `cd`, the next step starts where it went.
         let id = left(&mut s, "cd /tmp");
-        s.finish(&id, 0, Some("cd /tmp"), Path::new("/tmp"))
+        s.finish(&id, 0, Some(("cd /tmp", Tier::Read)), Path::new("/tmp"))
             .unwrap();
         assert!(s.last(Path::new("/tmp")).is_ok());
     }
@@ -410,7 +475,9 @@ mod tests {
         );
         // Kept off, nothing is written.
         let off = Dir::new("off");
-        let id = off.open(0).add("x", "ls", Some("ls"), Action::Run, here);
+        let id = off
+            .open(0)
+            .add("x", "ls", Some("ls"), Action::Run, Tier::Read, here);
         assert!(id.unwrap().is_none() && !off.0.exists());
     }
 
@@ -425,12 +492,18 @@ mod tests {
                 cmd,
                 Some(cmd),
                 Action::Run,
+                Tier::WriteWide,
                 Path::new("/password=hunter2"),
             )
             .unwrap()
             .unwrap();
-        s.finish(&id, 0, Some(cmd), Path::new("/password=hunter2"))
-            .unwrap();
+        s.finish(
+            &id,
+            0,
+            Some((cmd, Tier::WriteWide)),
+            Path::new("/password=hunter2"),
+        )
+        .unwrap();
         let text = fs::read_to_string(dir.0.join("t.jsonl")).unwrap();
         assert!(!text.contains("hunter2"), "{text}");
         assert!(s.last(Path::new("/password=hunter2")).is_ok());

@@ -562,12 +562,17 @@ fn fold(groups: &[(usize, Vec<String>)], avail: usize) -> Option<(usize, usize, 
 }
 
 /// The proposal itself: the command, the badge, a row per warning, and the
-/// placeholders if any, each under the bar. Every path that shows a proposal
-/// on a terminal draws this, with or without the menu's keys after it.
-/// `height` is the terminal's: one row is kept for whatever follows the
-/// body, and a command that would still not fit is folded.
+/// placeholders if any, each under the bar. Never folded, since there are no
+/// keys here to unfold it; `height` is the terminal's, so the badge can say
+/// to scroll up when the start has left the screen.
 pub fn body(p: &Proposal, risk: &Risk, st: Style, width: usize, height: usize) -> String {
-    body_within(p, risk, st, width, height.saturating_sub(1), false).0
+    let rows = height.saturating_sub(1);
+    let (shown, folded) = body_within(p, risk, st, width, rows, false);
+    if folded {
+        body_within(p, risk, st, width, rows, true).0
+    } else {
+        shown
+    }
 }
 
 /// `body` in at most `rows` rows where it can be: a command taller than the
@@ -697,11 +702,24 @@ fn body_within(
 
 /// The key hints, which wrap between keys and never inside one, a line each
 /// without the bar.
-fn hints(p: &Proposal, tier: Tier, st: Style, room: usize, folded: bool) -> Vec<String> {
-    let run = if !p.placeholders.is_empty() {
+fn hints(
+    p: &Proposal,
+    tier: Tier,
+    st: Style,
+    room: usize,
+    folded: bool,
+    to_prompt: bool,
+) -> Vec<String> {
+    let action = if !p.placeholders.is_empty() {
         ("⏎", "fill in at prompt")
     } else if folded {
         ("⏎", "show all")
+    } else if to_prompt {
+        match confirm_for(tier) {
+            Confirm::Enter => ("⏎", "prompt"),
+            Confirm::Y => ("y", "prompt"),
+            Confirm::TypedYes => ("y", "prompt (type yes)"),
+        }
     } else {
         match confirm_for(tier) {
             Confirm::Enter => ("⏎", "run"),
@@ -709,15 +727,12 @@ fn hints(p: &Proposal, tier: Tier, st: Style, room: usize, folded: bool) -> Vec<
             Confirm::TypedYes => ("y", "run (type yes)"),
         }
     };
-    let hints = [
-        run,
-        ("r", "refine"),
-        ("?", "explain"),
-        ("c", "copy"),
-        ("⇥", "prompt"),
-        ("q", "quit"),
-    ];
-    key_lines(&hints, st, room)
+    let mut all = vec![action, ("r", "refine"), ("?", "explain"), ("c", "copy")];
+    if !to_prompt {
+        all.push(("⇥", "prompt"));
+    }
+    all.push(("q", "quit"));
+    key_lines(&all, st, room)
 }
 
 fn key_lines(hints: &[(&str, &str)], st: Style, room: usize) -> Vec<String> {
@@ -737,7 +752,7 @@ fn key_lines(hints: &[(&str, &str)], st: Style, room: usize) -> Vec<String> {
 /// drawn in at most `height` rows where the body can be folded to make it
 /// so, so the first line of the command is on screen beside the keys.
 pub fn render(p: &Proposal, risk: &Risk, st: Style, width: usize, height: usize) -> String {
-    draw(p, risk, st, width, height, false).0
+    draw(p, risk, st, width, height, false, false).0
 }
 
 /// `render`, and whether the command was folded. `whole` is all of it, however
@@ -749,10 +764,11 @@ fn draw(
     width: usize,
     height: usize,
     whole: bool,
+    to_prompt: bool,
 ) -> (String, bool) {
     let bar = bar(risk.tier, st);
     let room = width.saturating_sub(GUTTER).max(1);
-    let hints = |folded| hints(p, risk.tier, st, room, folded);
+    let hints = |folded| hints(p, risk.tier, st, room, folded, to_prompt);
     // Which hints there are depends on the fold, so it leaves room for either.
     let below = 1 + hints(false).len().max(hints(true).len());
     let rows = height.saturating_sub(below);
@@ -888,6 +904,28 @@ fn fresh_line(st: Style, width: usize) -> String {
 /// that had to be folded does not run from there: the run key draws all of it,
 /// and pressed again it runs.
 pub fn menu(t: &mut dyn Terminal, p: &Proposal, risk: &Risk) -> io::Result<Outcome> {
+    menu_with(t, p, risk, false)
+}
+
+/// `confirm = "prompt"`: a harmless command goes straight to the prompt, shown
+/// in full first and with any early keys thrown away so none can enter it
+/// there; anything riskier asks before going to the prompt.
+pub fn prompt(t: &mut dyn Terminal, p: &Proposal, risk: &Risk) -> io::Result<Outcome> {
+    if confirm_for(risk.tier) == Confirm::Enter {
+        t.discard_input()?;
+        let st = Style::new(t.colour());
+        t.write(&body(p, risk, st, t.width(), t.height()))?;
+        return Ok(Outcome::Prompt(p.command.clone()));
+    }
+    menu_with(t, p, risk, true)
+}
+
+fn menu_with(
+    t: &mut dyn Terminal,
+    p: &Proposal,
+    risk: &Risk,
+    to_prompt: bool,
+) -> io::Result<Outcome> {
     let st = Style::new(t.colour());
     let mut whole = false;
     loop {
@@ -897,10 +935,10 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, risk: &Risk) -> io::Result<Outco
         let width = t.width();
         // The cursor is left on a row of its own, below the menu.
         let height = t.height().saturating_sub(1);
-        let (text, folded) = draw(p, risk, st, width, height, whole);
+        let (text, folded) = draw(p, risk, st, width, height, whole, to_prompt);
         t.write(&text)?;
         let mut below = false;
-        let outcome = decide(t, p, risk, st, folded, &mut below)?;
+        let outcome = decide(t, p, risk, st, folded, to_prompt, &mut below)?;
         // After a resize the terminal has wrapped the rows anew, and counting
         // them could take off part of the command.
         let countable = !below && t.width() == width;
@@ -913,7 +951,7 @@ pub fn menu(t: &mut dyn Terminal, p: &Proposal, risk: &Risk) -> io::Result<Outco
         };
         if countable {
             let room = width.saturating_sub(GUTTER).max(1);
-            let hints = hints(p, risk.tier, st, room, folded);
+            let hints = hints(p, risk.tier, st, room, folded, to_prompt);
             t.write(&st.erase(1 + hints.len()))?;
         }
         return Ok(outcome);
@@ -929,23 +967,37 @@ fn decide(
     risk: &Risk,
     st: Style,
     folded: bool,
+    to_prompt: bool,
     below: &mut bool,
 ) -> io::Result<Option<Outcome>> {
     // A command with placeholders cannot run as-is: the run keys hand it to
     // the prompt instead, and the menu stays so ? and r still work.
     let fill = !p.placeholders.is_empty();
-    let need = if fill {
+    let need = if fill && !to_prompt {
         Confirm::Enter
     } else {
         confirm_for(risk.tier)
     };
     let cmd = || p.command.clone();
-    let run = || {
-        if fill {
+    let accept = || {
+        if fill || to_prompt {
             Outcome::Prompt(cmd())
         } else {
             Outcome::Run(cmd())
         }
+    };
+    let (needs_y, ask_yes, refused) = if to_prompt {
+        (
+            "this command needs y for the prompt",
+            "type yes for the prompt: ",
+            "not put at the prompt",
+        )
+    } else {
+        (
+            "this command needs y to run",
+            "type yes to run: ",
+            "not run",
+        )
     };
     loop {
         // Caps lock or an emphatic Y should still work.
@@ -954,21 +1006,21 @@ fn decide(
             k => k,
         };
         match key {
-            Key::Enter | Key::Char('y') if folded && !fill => return Ok(None),
-            Key::Enter if need == Confirm::Enter => return Ok(Some(run())),
-            Key::Enter => say(t, st, "this command needs y to run")?,
-            Key::Char('y') if need == Confirm::Y => return Ok(Some(run())),
+            Key::Enter | Key::Char('y') if folded && (!fill || to_prompt) => return Ok(None),
+            Key::Enter if need == Confirm::Enter => return Ok(Some(accept())),
+            Key::Enter => say(t, st, needs_y)?,
+            Key::Char('y') if need == Confirm::Y => return Ok(Some(accept())),
             Key::Char('y') if need == Confirm::TypedYes => {
                 *below = true;
-                match t.line(&note(st, "type yes to run: ", t.width()))? {
-                    Some(s) if s.trim() == "yes" => return Ok(Some(run())),
+                match t.line(&note(st, ask_yes, t.width()))? {
+                    Some(s) if s.trim() == "yes" => return Ok(Some(accept())),
                     _ => {
                         t.discard_input()?;
-                        say(t, st, "not run")?;
+                        say(t, st, refused)?;
                     }
                 }
             }
-            Key::Char('y') => return Ok(Some(run())),
+            Key::Char('y') => return Ok(Some(accept())),
             Key::Char('r') => {
                 *below = true;
                 match t.line(&note(st, "refine: ", t.width()))? {
@@ -983,7 +1035,7 @@ fn decide(
             // The width is asked again: the menu may have sat open through a resize.
             Key::Char('?') => t.write(&explain(p, st, t.width()))?,
             Key::Char('c') => return Ok(Some(Outcome::Copy(cmd()))),
-            Key::Tab => return Ok(Some(Outcome::Prompt(cmd()))),
+            Key::Tab if !to_prompt => return Ok(Some(Outcome::Prompt(cmd()))),
             Key::Char('q') | Key::Esc | Key::CtrlC => return Ok(Some(Outcome::Quit)),
             _ => continue,
         }
@@ -1777,7 +1829,7 @@ mod tests {
         assert!(!menu_of(&[Key::Char('?'), y, q], &[80]).contains(&erase));
         assert!(!menu_of(&[y, q], &[80, 60]).contains(&erase));
         // With room for it by then, there is nowhere to scroll.
-        let (all, _) = draw(&p, &wide(), Style::new(false), 80, 34, true);
+        let (all, _) = draw(&p, &wide(), Style::new(false), 80, 34, true, false);
         assert_eq!(all.lines().count(), 34);
         assert!(all.contains("30 lines") && !all.contains("scroll"));
         // A key pressed too early does not run it.
@@ -1785,6 +1837,59 @@ mod tests {
         t.height = 12;
         t.early = vec![y, y];
         assert_eq!(menu(&mut t, &p, &wide()).unwrap(), Outcome::Quit);
+    }
+
+    #[test]
+    fn prompt_mode_shows_harmless_commands_whole_and_asks_for_riskier_ones() {
+        // A tall read-only command goes straight to the prompt, never folded,
+        // and any key pressed while thinking is thrown away.
+        let mut p = tall(30);
+        p.command = p.command.replace("echo step 15", "echo MIDDLE_LINE");
+        let mut t = Scripted::new(&[], &[]);
+        t.height = 10;
+        t.early = vec![Key::Enter];
+        assert_eq!(
+            prompt(&mut t, &p, &Tier::Read.into()).unwrap(),
+            Outcome::Prompt(p.command.clone())
+        );
+        assert!(t.early.is_empty(), "early keys are discarded");
+        assert!(t.out.contains("MIDDLE_LINE") && !t.out.contains("more lines"));
+        assert!(t.out.contains("30 lines, scroll up for the first"));
+
+        // Short read-only commands keep the plain badge.
+        let short = Proposal {
+            command: "ls -la".into(),
+            warnings: vec![],
+            ..proposal()
+        };
+        let mut t = Scripted::new(&[], &[]);
+        assert_eq!(
+            prompt(&mut t, &short, &Tier::Read.into()).unwrap(),
+            Outcome::Prompt("ls -la".into())
+        );
+        assert!(t.out.contains("✓ read-only\n") && !t.out.contains("1 line"));
+
+        // Write-wide and privileged commands still ask, unfold first if tall,
+        // cannot be bypassed with Tab, and hand to the prompt once confirmed.
+        let mut t = Scripted::new(&[Key::Tab, Key::Enter, Key::Char('y'), Key::Char('y')], &[]);
+        t.height = 12;
+        assert_eq!(
+            prompt(&mut t, &p, &wide()).unwrap(),
+            Outcome::Prompt(p.command.clone())
+        );
+        assert!(t.out.contains("show all") && t.out.contains("MIDDLE_LINE"));
+        assert!(t.out.contains("y prompt") && !t.out.contains("⇥ prompt"));
+
+        let mut t = Scripted::new(
+            &[Key::Enter, Key::Char('y'), Key::Char('y')],
+            &[Some("no"), Some("yes")],
+        );
+        assert_eq!(
+            prompt(&mut t, &proposal(), &Tier::Privileged.into()).unwrap(),
+            Outcome::Prompt("rm -rf build".into())
+        );
+        assert!(t.out.contains("needs y for the prompt"));
+        assert!(t.out.contains("not put at the prompt"));
     }
 
     #[test]

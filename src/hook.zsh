@@ -105,7 +105,7 @@ function _hm_done {
   add-zsh-hook -d precmd _hm_done
   _hm_comments_off
   [[ -z $_hm_ran || -z $_hm_ran_step ]] ||
-    HM_RAN=$_hm_ran HM_SESSION=$_hm_session command hm --exit $code --step $_hm_ran_step
+    HM_RAN=$_hm_ran HM_HOOK_SHELL=zsh HM_SESSION=$_hm_session command hm --exit $code --step $_hm_ran_step
 }
 
 function _hm_comments_off {

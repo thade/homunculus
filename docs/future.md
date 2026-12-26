@@ -45,7 +45,7 @@ Postponed on purpose. Most of it is a table row, a prompt rule, or a small featu
 
 ## Open from design.md
 
-- Default confirm style: menu vs prompt. With `confirm = "prompt"`, write-wide and privileged proposals still need to show the badge and ask before handing to the line editor.
+- Default confirm style: menu vs prompt.
 - Few-shot from history, accepted steps only.
 - Caching identical request + context bundle.
 - Model recommends `hm --refresh` when host.md looks stale.

@@ -1361,6 +1361,58 @@ pub(crate) fn outer(cmd: &str) -> Option<Outer> {
     Some(out)
 }
 
+/// The first program on a line left for editing. Only the beginning has
+/// to parse: a gap such as the one in `ls <dir>` can leave a stray `>`.
+/// Never search later commands, arguments or substitutions for a match.
+pub(crate) fn first_program(cmd: &str) -> Option<String> {
+    let tree = parse(cmd)?;
+    let mut node = tree.root_node();
+    loop {
+        node = match node.kind() {
+            "program" | "list" | "pipeline" | "negated_command" => {
+                let mut cursor = node.walk();
+                node.named_children(&mut cursor)
+                    .find(|c| c.kind() != "comment")?
+            }
+            "redirected_statement" => node.child_by_field_name("body")?,
+            "declaration_command" | "unset_command" => {
+                return Some(cmd[node.child(0)?.byte_range()].to_owned());
+            }
+            "command" => break,
+            _ => return None,
+        };
+    }
+    let words: Vec<_> = words_of(node)
+        .into_iter()
+        .map(|w| Word::read(w, cmd))
+        .collect();
+    let mut words = &words[..];
+    loop {
+        let (first, args) = words.split_first()?;
+        let name = first.fixed().filter(|s| !s.is_empty())?;
+        // Allow a local wrapper to be added or removed. A query such as
+        // `command -v ls` doesn't run ls.
+        let base = match name.rsplit_once('/') {
+            Some((dir, base)) if table::STANDARD_DIRS.contains(&dir) => base,
+            _ => name,
+        };
+        if !matches!(
+            base,
+            "sudo" | "doas" | "env" | "command" | "builtin" | "time" | "nice" | "nohup"
+        ) {
+            return Some(name.to_owned());
+        }
+        let at = table::wrapper(base)?.inner(args)?;
+        for flag in &args[..at] {
+            let flag = flag.fixed()?;
+            if base == "command" && !matches!(flag, "-p" | "--") {
+                return None;
+            }
+        }
+        words = &args[at..];
+    }
+}
+
 /// The words of the command that decides the exit code: the last one, not
 /// counting those in a substitution. If that runs another program, as
 /// `sudo` does, those of that one follow, and so on. A word that is not fixed

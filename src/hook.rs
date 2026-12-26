@@ -55,9 +55,13 @@ impl Action {
 
 pub struct Hook {
     out: File,
-    /// The shell is zsh. The bash hook says so if it is not; an older one
-    /// does not, which costs a keypress.
     pub zsh: bool,
+}
+
+/// Prompt reports also name the shell, but have no decision pipe. Assume
+/// the stricter shell for an older hook that doesn't say.
+pub fn is_zsh() -> bool {
+    std::env::var("HM_HOOK_SHELL").as_deref() != Ok("bash")
 }
 
 impl Hook {
@@ -77,7 +81,7 @@ impl Hook {
             }
             Some(Self {
                 out: File::from_raw_fd(fd),
-                zsh: std::env::var("HM_HOOK_SHELL").as_deref() != Ok("bash"),
+                zsh: is_zsh(),
             })
         }
     }
@@ -133,8 +137,19 @@ const SCRIPT_ONLY: &[&str] = &["exit", "return", "logout", "set", "shopt", "trap
 /// it, but for one that is about the shell itself: that is entered as it is,
 /// and with `zsh` it means what zsh makes of it.
 pub fn rate(p: &Proposal, zsh: bool) -> Risk {
-    let mut risk = risk::of(p);
-    if risk.tier == Tier::Read && zsh && changes_shell(&p.command) && !same_in_zsh(&p.command) {
+    let risk = risk::of(p);
+    let in_zsh = zsh && risk.tier == Tier::Read && changes_shell(&p.command);
+    in_shell(risk, &p.command, in_zsh)
+}
+
+/// A line actually entered at the prompt runs in that shell, even if
+/// the menu would have run the original proposal in a separate bash.
+pub fn prompt_tier(cmd: &str, zsh: bool) -> Tier {
+    in_shell(risk::assess(cmd), cmd, zsh).tier
+}
+
+fn in_shell(mut risk: Risk, cmd: &str, zsh: bool) -> Risk {
+    if risk.tier == Tier::Read && zsh && !same_in_zsh(cmd) {
         risk.raise(
             Tier::WriteWide,
             "runs in zsh, which may not read it as hm did",
@@ -148,14 +163,14 @@ pub fn rate(p: &Proposal, zsh: bool) -> Risk {
 /// reading of `$a[i]`, `"$a:h"`, globs, `path=x` and `=ls`, and its
 /// `printf %d` calculates with an argument like `a[$(x)]`, even in quotes.
 fn same_in_zsh(cmd: &str) -> bool {
-    cmd.split([' ', '\t', '\n']).all(|word| {
+    cmd.split([' ', '\t', '\n', ';', '&', '|']).all(|word| {
         let word = if word.starts_with("--") {
             word.replacen('=', "", 1)
         } else {
             word.to_owned()
         };
         word.chars()
-            .all(|c| c.is_alphanumeric() || "_-./~:,@+'\"\\;&|".contains(c))
+            .all(|c| c.is_alphanumeric() || "_-./~:,@+'\"\\".contains(c))
     })
 }
 
@@ -239,9 +254,14 @@ mod tests {
             "cd . ; echo \"$x:h\"",
             "path=.",
             "cd . && ls=1",
+            "cd --;ls=1",
+            "cd --;precmd_functions=reboot",
+            "cd . --color=auto;path=.",
+            "cd . --format==ls",
             "cd \"$(git rev-parse --show-toplevel)\"",
         ] {
             assert_eq!(rate(cmd, true), Tier::WriteWide, "{cmd}");
+            assert!(prompt_tier(cmd, true) >= Tier::WriteWide, "{cmd}");
         }
         // bash runs these, or the whole of it.
         assert_eq!(rate("cd . ; echo \"$x\"", false), Tier::Read);

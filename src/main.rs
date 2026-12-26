@@ -12,7 +12,7 @@ use homunculus::redact::{self, redact};
 use homunculus::risk::Risk;
 use homunculus::session::{self, Session};
 use homunculus::ui::{
-    Outcome, Remedy, Style, Terminal, Thinking, Tty, badge, body, menu, nudge, pasteable, prose,
+    Outcome, Remedy, Style, Terminal, Thinking, Tty, badge, menu, nudge, pasteable, prompt, prose,
     remedy, say,
 };
 use homunculus::{config, context, failure, provider, run};
@@ -397,9 +397,10 @@ impl Hm {
         cmd: &str,
         executed: Option<&str>,
         action: model::Action,
+        tier: Tier,
     ) -> Option<String> {
         let session = self.session.as_mut()?;
-        match session.add(&ask.name, cmd, executed, action, &self.cwd) {
+        match session.add(&ask.name, cmd, executed, action, tier, &self.cwd) {
             Ok(id) => id,
             Err(e) => {
                 complain(&format!("-c will not know of this command: {e}"));
@@ -414,7 +415,10 @@ impl Hm {
         let Some(session) = &mut self.session else {
             return Ok(ExitCode::SUCCESS);
         };
-        let step = session.finish(id, code, ran.as_deref(), &self.cwd)?;
+        let entered = ran
+            .as_deref()
+            .map(|cmd| (cmd, hook::prompt_tier(cmd, hook::is_zsh())));
+        let step = session.finish(id, code, entered, &self.cwd)?;
         // One that was entered at the prompt is the user's own to mend.
         if ran.is_some() {
             return Ok(ExitCode::SUCCESS);
@@ -469,7 +473,7 @@ impl Hm {
                     name: step.request.clone(),
                     after: None,
                 };
-                self.leave_at_prompt(&ask, cmd)?;
+                self.leave_at_prompt(&ask, cmd, step.tier)?;
                 Ok(None)
             }
             Remedy::Nothing => Ok(None),
@@ -534,21 +538,19 @@ impl Hm {
                 proposal.warnings.push(no_hook(&shell, mac));
             }
             let outcome = if self.cfg.confirm == Confirm::Prompt {
-                // No keys to press, but the proposal is shown the same way.
-                tty.write(&body(&proposal, &risk, self.st, tty.width(), tty.height()))?;
-                Outcome::Prompt(proposal.command.clone())
+                prompt(tty, &proposal, &risk)?
             } else {
                 menu(tty, &proposal, &risk)?
             };
 
             match outcome {
-                Outcome::Run(cmd) => return self.run(ask, &cmd),
+                Outcome::Run(cmd) => return self.run(ask, &cmd, risk.tier),
                 Outcome::Prompt(cmd) => {
-                    self.leave_at_prompt(ask, &cmd)?;
+                    self.leave_at_prompt(ask, &cmd, risk.tier)?;
                     return Ok(End::Done(ExitCode::SUCCESS));
                 }
                 Outcome::Copy(cmd) => {
-                    self.copy(ask, &cmd)?;
+                    self.copy(ask, &cmd, risk.tier)?;
                     return Ok(End::Done(ExitCode::SUCCESS));
                 }
                 Outcome::Refine(change) => {
@@ -565,7 +567,7 @@ impl Hm {
         }
     }
 
-    fn run(&mut self, ask: &Ask, cmd: &str) -> anyhow::Result<End> {
+    fn run(&mut self, ask: &Ask, cmd: &str, tier: Tier) -> anyhow::Result<End> {
         let action = Action::to_run(cmd);
         let hook = self.hook.take();
         let hooked = hook.is_some();
@@ -573,7 +575,7 @@ impl Hm {
         // reports it.
         let at_prompt = hooked && action == Action::Shell;
         let executed = (!at_prompt).then_some(cmd);
-        let id = self.keep(ask, cmd, executed, model::Action::Run);
+        let id = self.keep(ask, cmd, executed, model::Action::Run, tier);
         if let Some(hook) = hook {
             hook.send(action, id.as_deref(), cmd)?;
         }
@@ -594,17 +596,17 @@ impl Hm {
 
     /// At the prompt with a hook, else on the clipboard. Either way the user
     /// may change it, so what ran is not known yet.
-    fn leave_at_prompt(&mut self, ask: &Ask, cmd: &str) -> anyhow::Result<()> {
+    fn leave_at_prompt(&mut self, ask: &Ask, cmd: &str, tier: Tier) -> anyhow::Result<()> {
         let Some(hook) = self.hook.take() else {
-            return self.copy(ask, cmd);
+            return self.copy(ask, cmd, tier);
         };
-        let id = self.keep(ask, cmd, None, model::Action::Prompt);
+        let id = self.keep(ask, cmd, None, model::Action::Prompt, tier);
         hook.send(Action::Prompt, id.as_deref(), cmd)?;
         Ok(())
     }
 
-    fn copy(&mut self, ask: &Ask, cmd: &str) -> anyhow::Result<()> {
-        self.keep(ask, cmd, None, model::Action::Prompt);
+    fn copy(&mut self, ask: &Ask, cmd: &str, tier: Tier) -> anyhow::Result<()> {
+        self.keep(ask, cmd, None, model::Action::Prompt, tier);
         let Some(tty) = &mut self.tty else {
             return Ok(());
         };

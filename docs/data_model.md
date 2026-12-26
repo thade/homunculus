@@ -45,7 +45,7 @@ Not built yet. Markdown, written by the user, to be sent to the model as-is.
 
 ### sessions/<id>.jsonl
 
-One file per terminal. The id is `$$`, the tty name and a random number, set by the hook when it loads and never exported. Without the hook the binary uses its parent pid plus the tty instead. Holds the last N steps, one JSON object per line, written whole to a file beside it and moved into place. The folder is `0700` and the file `0600`. When a terminal gets its first file, those of shells that are gone (the id starts with the process id) are removed.
+One file per terminal. The id is `$$`, the tty name and a random number, set by the hook when it loads and never exported. Without the hook the binary uses its parent pid plus the tty instead. Holds the last N steps, one JSON object per line, written whole to a file beside it and moved into place. Lowering `session_steps` limits the very next follow-up. The file shrinks on the next save. Zero skips reading and writing the file and leaves any existing file in place. The folder is `0700` and the file `0600`. When a terminal gets its first file, those of shells that are gone (the id starts with the process id) are removed.
 
 ```json
 {
@@ -62,6 +62,8 @@ One file per terminal. The id is `$$`, the tty name and a random number, set by 
 ```
 
 `command` is what the model proposed. `executed` is what the shell ran: the same for `run`, the line as entered for `prompt` and for a command such as `cd`, or `null` if that is not known. `cwd` is where it ran, or for those entered at the prompt, where the shell was after. `tier` is of what ran. `exit_code` is `null` while the command runs and after Ctrl-C. `hm -c` builds only on steps with a known `executed` and a matching `cwd`. There is no output field; nothing is captured.
+
+The step starts with the tier shown in the menu. When the hook reports a line entered at the prompt, it passes `HM_HOOK_SHELL` so hm can rate that line in the shell that ran it. An edited line counts only if hm can identify the same first program, allowing local wrappers such as `sudo`.
 
 `request`, `command`, `executed` and `cwd` are passed through redaction before they are written.
 

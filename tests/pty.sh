@@ -197,13 +197,23 @@ send "$read $hm --ro -n say hi | cat; echo RO=\$?\r"
 need "RO=0"
 need "$ "
 
-# confirm = "prompt": no keys, but the proposal is still drawn, warnings and
-# all, and the binary returns to the shell on its own. The command goes to
-# the clipboard on this path, so PATH holds no clipboard tool: the fallback
-# prints it instead, and the developer's clipboard is left alone.
+# confirm = "prompt": a read-only command goes straight to the prompt, shown in
+# full even when taller than the terminal; a write still asks first. The command
+# goes to the clipboard without a hook, so PATH holds no clipboard tool: the
+# fallback prints it instead, and the developer's clipboard is left alone.
 exec sh -c "echo 'confirm = \"prompt\"' > $cfg"
-send "PATH=/nonexistent HM_CONFIG=$cfg $fake $hm say hi\r"
-need "a warning"
+send "PATH=/nonexistent HM_CONFIG=$cfg $tall $hm say hi\r"
+need "FIRST_LINE"
+need "step 15"
+need "LAST_LINE"
+need "scroll up for the first"
+need "no clipboard tool"
+need "$ "
+send "PATH=/nonexistent HM_CONFIG=$cfg $write $hm say hi\r"
+need "writes `/nonexistent/x`"
+send "\r"
+need "needs y for the prompt"
+send "y"
 need "no clipboard tool"
 need "$ "
 send "stty -a | grep -q ' echo ' && echo ECHO_RESTORED_3\r"

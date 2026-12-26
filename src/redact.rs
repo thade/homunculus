@@ -172,28 +172,36 @@ fn prefixed(text: &str, found: &mut Vec<Range<usize>>) {
 /// `None` if there is nothing to hide: a variable, a gap, a pattern.
 fn value(text: &str, at: usize) -> Option<(Range<usize>, bool)> {
     let rest = &text[at..];
-    // Inside a quoted string, the quotes may have a backslash.
+    // JSON may itself be inside a quoted shell argument. Its delimiters
+    // are then \" and a quote inside the value is written \\\".
     let open = rest.trim_start_matches('\\');
+    let prefix = rest.len() - open.len();
     let (start, quote) = match open.chars().next()? {
         q @ ('"' | '\'') => (text.len() - open.len() + 1, Some(q)),
         _ => (at, None),
     };
     let mut end = text.len();
-    let mut escaped = false;
+    let mut slashes = 0;
     for (i, c) in text[start..].char_indices() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
         let over = match quote {
-            Some(q) => c == q || c == '\n',
-            None => c.is_whitespace() || ";&|()<>\"'`}".contains(c),
+            // A literal backslash takes two backslashes at each level.
+            Some(q) => c == '\n' || (c == q && slashes % (2 * (prefix + 1)) == prefix),
+            None => slashes % 2 == 0 && (c.is_whitespace() || ";&|()<>\"'`}".contains(c)),
         };
-        if over && (!escaped || quote == Some(c)) {
-            end = start + i;
+        if over {
+            end = start + i - if quote == Some(c) { prefix } else { 0 };
             break;
         }
-        escaped = c == '\\' && !escaped;
+        slashes = 0;
     }
-    let v = text[start..end].trim_end_matches('\\');
+    let v = &text[start..end];
+    // Older session files can have a mark followed by a secret's suffix.
     let shown = v.starts_with(['$', '`', '<'])
-        || v.starts_with(MARK)
+        || v == MARK
         || !v.contains(char::is_alphanumeric)
         || PLAIN.contains(&v.to_ascii_lowercase().as_str());
     (!shown).then(|| (start..start + v.len(), quote.is_some()))
@@ -406,6 +414,34 @@ mod tests {
             ("MY_KEY=a1b2c3d4e5f6g7h8", "MY_KEY=[redacted]"),
         ] {
             assert_eq!(clean(text), want);
+        }
+    }
+
+    #[test]
+    fn escaped_quotes_do_not_end_a_secret() {
+        for (text, want) in [
+            (
+                r#"{"password":"abc\"def12345678","ok":1}"#,
+                r#"{"password":"[redacted]","ok":1}"#,
+            ),
+            (
+                r#"DB_PASSWORD="foo\"bar12345678" make"#,
+                r#"DB_PASSWORD="[redacted]" make"#,
+            ),
+            (
+                r#"--token "abc\\\"déf" here"#,
+                r#"--token "[redacted]" here"#,
+            ),
+            (r#"--token "abc\\" here"#, r#"--token "[redacted]" here"#),
+            (
+                r#"-d "{\"password\":\"abc\\\"def\",\"ok\":1}""#,
+                r#"-d "{\"password\":\"[redacted]\",\"ok\":1}""#,
+            ),
+            (r#"password="abc\"def"#, r#"password="[redacted]"#),
+            (r#"password="[redacted]\"def""#, r#"password="[redacted]""#),
+        ] {
+            assert_eq!(clean(text), want);
+            assert_eq!(clean(want), want);
         }
     }
 

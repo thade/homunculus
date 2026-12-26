@@ -1136,6 +1136,7 @@ const SPECIAL_VARS: &[&str] = &[
     "path", "fpath", "cdpath", "mailpath", "manpath", "module_path", "fignore", "watch", "psvar",
     "prompt", "histchars", "argv", "status", "pipestatus", "options", "aliases", "galiases",
     "saliases", "functions", "commands", "builtins", "parameters", "widgets", "keymaps", "signals",
+    "dirstack", "nameddirs", "zsh_scheduled_events", "command_not_found_handler",
     "http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy",
 ];
 
@@ -1145,5 +1146,8 @@ pub fn harmless_var(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !name.starts_with("_hm")
+        && !name.starts_with("dis_")
+        && !name.ends_with("_functions")
         && !SPECIAL_VARS.contains(&name)
 }

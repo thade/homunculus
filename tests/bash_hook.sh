@@ -154,7 +154,7 @@ sleep 0.3
 send "1\r"
 need "wow!tab=551"
 need "ready> "
-last {"action":"prompt"} {"executed":"echo \"wow!tab\"=$((50+5))1"} {"exit_code":0}
+last {"action":"prompt"} {"executed":"echo \"wow!tab\"=$((50+5))1"} {"exit_code":0} {"tier":"read"}
 # In vi mode too, and with all that readline would take for its own.
 send "set -o vi\r"
 need "ready> "
@@ -172,7 +172,7 @@ need "ready> "
 tab TAB
 need "wow!tab"
 sleep 0.3
-send "\025true\r"
+send "\025true echo\r"
 need "ready> "
 last {"executed":null}
 send "hm -c more\r"

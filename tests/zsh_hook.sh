@@ -25,6 +25,7 @@ proc proposal {name command} {
 }
 proposal RUN {echo sum=$((40+2)) bash=${BASH_VERSION:+yes}; exit 7}
 proposal CD {cd /usr && export HM_T="hi!there"}
+proposal HERE {cd "$PWD"}
 proposal SRC {. $HM_SRC}
 proposal NOTE {cd /var # look; export HM_NOTE=ran}
 proposal EVAL {eval "$(echo export HM_E=evaluated)"}
@@ -107,6 +108,12 @@ send "echo at=\${PWD}: t=\$HM_T: \$options\[banghist\]\r"
 need "at=/usr: t=hi!there: on"
 need "ready> "
 
+# The stricter tier for a command run by zsh survives the exit report.
+hm HERE y
+need "ready> "
+need "ready> "
+last {"tier":"write-wide"} {"exit_code":0}
+
 # What `eval` and `declare` set is there after.
 hm EVAL y
 need "ready> "
@@ -152,14 +159,14 @@ sleep 0.3
 send "1\r"
 need "wow!tab=551"
 need "ready> "
-last {"action":"prompt"} {"executed":"echo \"wow!tab\"=$((50+5))1"} {"exit_code":0}
+last {"action":"prompt"} {"executed":"echo \"wow!tab\"=$((50+5))1"} {"exit_code":0} {"tier":"write-wide"}
 
 # Given up at the prompt, or changed for something else: not known to have
 # run, so there is nothing to follow up on.
 hm TAB "\t"
 need "wow!tab"
 sleep 0.3
-send "\025true\r"
+send "\025true echo\r"
 need "ready> "
 last {"executed":null}
 send "hm -c more\r"
