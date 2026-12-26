@@ -219,6 +219,14 @@ send "$ctl $hm -n say hi | cat -v\r"
 need "CTL^\[\[2KEND"
 need "$ "
 
+# A command that no shell can run is refused before it is written down.
+send "HM_FAKE_PROPOSAL='{\"command\":\"ls \\u0000 x\",\"explanation\":\"\"}' $hm say nul\r"
+need "NUL character"
+need "$ "
+send "grep -c 'say nul' \$HOME/.homunculus/sessions/*.jsonl; echo NONE=\$?\r"
+need "NONE=1"
+need "$ "
+
 # With no proposal given it asks the provider, which for these tests is not
 # there, and there is no key to send it. See setup.sh.
 send "$hm -n say hi; echo OFFLINE=\$?\r"
@@ -227,6 +235,16 @@ need "OFFLINE=1"
 need "$ "
 send "env | grep -c '_KEY='\r"
 need "0"
+need "$ "
+
+# A reader that has gone is no reason to panic, on either stream.
+foreach args {{--config} {--init bash} {-n say hi} {}} {
+    send "{ sleep 0.3; $fake $hm $args; echo PIPED=\$? >&2; } | true\r"
+    need "PIPED=0"
+    need "$ "
+}
+send "{ sleep 0.3; $hm -n x 2>&1; echo ERR=\$? >/dev/tty; } | true\r"
+need "ERR=1"
 need "$ "
 
 # HM_CONFIG naming no file is an error, not the default provider.

@@ -16,18 +16,6 @@ const ANSWERS: &[(&str, i32)] = &[
 /// The same for `git diff --exit-code` and its like.
 const GIT_ANSWERS: &[&str] = &["diff", "grep", "merge-base", "show-ref", "check-ignore"];
 
-/// Programs that run the one named after their options.
-const WRAPPERS: &[&str] = &[
-    "sudo",
-    "time",
-    "xargs",
-    "env",
-    "nice",
-    "command",
-    "nohup",
-    "caffeinate",
-];
-
 /// Whether to offer a fix. Not for an answer, nor for a command that the user
 /// or the reader of its output stopped. A wrong guess costs a keypress one
 /// way, and typing `hm --fix` the other.
@@ -35,34 +23,24 @@ pub fn worth_asking(cmd: &str, code: i32) -> bool {
     if matches!(code, 0 | 130 | 131 | 141) {
         return false;
     }
-    let words = risk::last_command(cmd).unwrap_or_default();
-    let names: Vec<&str> = words
-        .iter()
-        .map(|w| w.rsplit('/').next().unwrap_or_default())
-        .collect();
-    let mut at = 0;
-    if names.first().is_some_and(|n| WRAPPERS.contains(n)) {
-        if names[0] == "command" && names.get(1).is_some_and(|w| w.starts_with(['-'])) {
+    let mut code = code;
+    for words in risk::last_command(cmd).unwrap_or_default() {
+        let name = words[0].rsplit('/').next().unwrap_or_default();
+        let rest = &words[1..];
+        // `command -v x` asks if there is an x.
+        if name == "command" && rest.first().is_some_and(|w| w.starts_with('-')) {
             return code != 1;
         }
+        let git = name == "git" && rest.iter().any(|w| GIT_ANSWERS.contains(&w.as_str()));
+        if ANSWERS.contains(&(name, code)) || (git && code == 1) {
+            return false;
+        }
         // xargs has a code of its own for a program that says 1.
-        at = 1;
+        if name == "xargs" && code == 123 {
+            code = 1;
+        }
     }
-    let answers = |name: &str, rest: &[&str]| {
-        let code = if names[0] == "xargs" && code == 123 {
-            1
-        } else {
-            code
-        };
-        ANSWERS.contains(&(name, code))
-            || (name == "git" && code == 1 && rest.iter().any(|w| GIT_ANSWERS.contains(w)))
-    };
-    let candidates = if at == 0 {
-        names.len().min(1)
-    } else {
-        names.len()
-    };
-    !(at..candidates).any(|i| answers(names[i], &names[i + 1..]))
+    true
 }
 
 /// The code, and what it means where that is the same for every program.
@@ -105,6 +83,10 @@ mod tests {
             ("[[ -e x ]]", 1),
             ("git diff --exit-code", 1),
             ("timeout 5 make", 124),
+            ("timeout 5 grep x f", 1),
+            ("timeout -k 1 5 sudo grep x f", 1),
+            ("stdbuf -oL grep x f", 1),
+            ("ionice -c 3 nice -n 5 find . -name x", 1),
         ] {
             assert!(!worth_asking(cmd, code), "{cmd} {code}");
         }
@@ -123,6 +105,8 @@ mod tests {
             ("find . | xargs rm", 1),
             ("git push", 1),
             ("timeout 5 make", 2),
+            ("timeout 60 npm test", 1),
+            ("sudo make test", 1),
             ("x", 137),
             ("sudo", 1),
             ("\"unclosed", 2),

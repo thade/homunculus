@@ -50,7 +50,7 @@ What looks like a password or a key is taken out first. That is a net and not a 
 - `hm` parses the command and rates it itself. One that only reads runs on Enter, one that may change something needs `y`, and a dangerous one (`sudo`, deleting your home folder, running code from the network) needs `yes` typed out. What the parser does not know counts as a change. The model can add warnings but cannot lower the rating.
 - The model is told which common tools you have, so that it uses those. It can still get it wrong.
 - With the shell hook, `cd` and `export` act on your shell, Tab puts the command on your prompt to edit, and what ran lands in your history. Without it, commands run in a shell of their own and Tab copies.
-- `~/.homunculus/sessions/` holds the last 10 commands of each terminal for `-c` and `--fix`. The files of closed terminals stay until you delete them. `session_steps = 0` turns this off.
+- `~/.homunculus/sessions/` holds the last 10 commands of each terminal for `-c` and `--fix`. Those of closed terminals are removed. `session_steps = 0` turns this off.
 
 **The rating is a safety net, not a guarantee.** It says what a command may do, and not whether that is what you wanted, and it can have mistakes. Read the command before you run it.
 

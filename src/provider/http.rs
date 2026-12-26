@@ -28,6 +28,7 @@ pub(crate) trait Transport {
 
 pub(crate) struct Http {
     client: reqwest::blocking::Client,
+    timeout: Duration,
 }
 
 impl Http {
@@ -38,7 +39,19 @@ impl Http {
             // user's words in it, and reqwest would pass `x-api-key` on too.
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        Ok(Self { client })
+        Ok(Self { client, timeout })
+    }
+
+    /// Why there was no reply, without what is secret in the URL.
+    fn failed(&self, e: reqwest::Error) -> Error {
+        if e.is_timeout() {
+            let host = e.url().and_then(|u| u.host_str());
+            return Error::Timeout {
+                host: host.unwrap_or("the server").to_owned(),
+                secs: self.timeout.as_secs(),
+            };
+        }
+        without_secrets(e).into()
     }
 }
 
@@ -48,7 +61,7 @@ impl Transport for Http {
         for (k, v) in &req.headers {
             out = out.header(k, v);
         }
-        let resp = out.send().map_err(without_secrets)?;
+        let resp = out.send().map_err(|e| self.failed(e))?;
         let status = resp.status().as_u16();
         if let Some(to) = redirect(&resp) {
             return Ok(Response {
@@ -62,7 +75,7 @@ impl Transport for Http {
             .get("retry-after")
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.trim().parse().ok());
-        let body = resp.text().map_err(without_secrets)?;
+        let body = resp.text().map_err(|e| self.failed(e))?;
         Ok(Response {
             status,
             body,
@@ -90,13 +103,11 @@ fn without_secrets(mut e: reqwest::Error) -> reqwest::Error {
 }
 
 /// `text` without the key that the request had, whatever that looks like: a
-/// server may quote it back. Short ones are left, as they are the made-up
-/// words that local servers are given, and may be in a command as well.
+/// server may quote it back. Short ones are left: see `redact::keep_secret`.
 fn without_key(mut text: String, req: &HttpRequest) -> String {
-    const LEAST: usize = 12;
     for (name, value) in &req.headers {
         let key = value.strip_prefix("Bearer ").unwrap_or(value);
-        if is_key(name) && key.len() >= LEAST && text.contains(key) {
+        if is_key(name) && key.len() >= redact::LEAST_KEY && text.contains(key) {
             text = text.replace(key, redact::MARK);
         }
     }
@@ -127,7 +138,7 @@ impl Caller {
                     attempt += 1;
                     let delay = backoff(attempt, None);
                     host.notify(Event::Retrying {
-                        cause: Cause::Network(e.to_string()),
+                        cause: Cause::Network(innermost(&e)),
                         attempt,
                         delay,
                     });
@@ -164,12 +175,22 @@ impl Caller {
 }
 
 fn is_transient(status: u16) -> bool {
-    matches!(status, 429 | 500 | 502 | 503 | 529)
+    status == 429 || (matches!(status, 500..=599) && status != 501)
 }
 
 /// Anything that might succeed on a second try. Builder errors never will.
 fn is_transient_network(e: &reqwest::Error) -> bool {
     !e.is_builder()
+}
+
+/// The cause of it all, `Connection refused`: the rest says only that a
+/// request was sent, and where.
+fn innermost(e: &reqwest::Error) -> String {
+    let mut e: &dyn std::error::Error = e;
+    while let Some(cause) = e.source() {
+        e = cause;
+    }
+    e.to_string()
 }
 
 /// `Retry-After` if given, else 2, 4, 8… seconds, capped at 30.
@@ -333,6 +354,35 @@ mod tests {
     }
 
     #[test]
+    fn a_server_that_does_not_answer_is_asked_once() {
+        // It takes the connection, and says nothing.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let caller = Caller {
+            transport: Box::new(Http::new(Duration::from_secs(1)).unwrap()),
+            max_retries: 2,
+        };
+        let mut host = RecordingHost::default();
+        let req = HttpRequest {
+            url: format!("http://me:hunter2@{}/v1", silent.local_addr().unwrap()),
+            headers: vec![],
+            body: Value::Null,
+        };
+        let err = caller.call(&mut host, &req).unwrap_err().to_string();
+        assert!(err.starts_with("no answer from 127.0.0.1 in 1s"), "{err}");
+        assert!(host.events.is_empty());
+    }
+
+    #[test]
+    fn which_statuses_are_worth_another_try() {
+        for yes in [429, 500, 502, 503, 504, 520, 524, 529] {
+            assert!(is_transient(yes), "{yes}");
+        }
+        for no in [200, 400, 401, 404, 501] {
+            assert!(!is_transient(no), "{no}");
+        }
+    }
+
+    #[test]
     fn retries_transient_then_succeeds_and_reports() {
         let caller = Caller {
             transport: Fake::with(vec![
@@ -435,14 +485,10 @@ mod tests {
         let mut host = RecordingHost::default();
         // The retry sleeps backoff(1) = 2s; acceptable for one test.
         caller.call(&mut host, &req()).unwrap();
-        assert!(matches!(
-            host.events[0],
-            Event::Retrying {
-                cause: Cause::Network(_),
-                attempt: 1,
-                ..
-            }
-        ));
+        let Event::Retrying { cause, attempt, .. } = &host.events[0];
+        assert_eq!(*attempt, 1);
+        let cause = cause.to_string();
+        assert!(cause.contains("refused"), "{cause}");
     }
 
     #[test]

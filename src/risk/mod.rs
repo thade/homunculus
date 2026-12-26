@@ -792,7 +792,7 @@ impl<'a> Walk<'a> {
             "kill" if args.len() > 1 && args.last().is_some_and(|w| w.text == "-1") => {
                 Some("stops every process of yours".into())
             }
-            "docker" | "podman" if args.iter().any(|w| w.text.starts_with("/:")) => {
+            "docker" | "podman" if args.iter().any(whole_disk) => {
                 Some("gives a container the whole disk".into())
             }
             _ => table::danger_with(name, args),
@@ -1205,6 +1205,33 @@ fn grave(path: &str) -> Option<String> {
     }
 }
 
+/// Whether an argument of `docker` puts `/` in the container: `/:/x`, after
+/// `-v` or as part of it, or `source=/` in a `--mount`.
+fn whole_disk(w: &Word) -> bool {
+    let is_root = |path: &str| path.starts_with('/') && plain_path(path) == "/";
+    let volume = match w.text.find('/') {
+        // `-itv/:/x`, `--volume=/:/x`, `-v=/:/x`
+        Some(i) if w.is_flag() => {
+            let flag = w.text[..i].trim_end_matches('=');
+            let short = !flag.starts_with("--") && flag.ends_with('v');
+            if short || flag == "--volume" {
+                &w.text[i..]
+            } else {
+                ""
+            }
+        }
+        _ => &w.text,
+    };
+    let mount = w.text.strip_prefix("--mount=").unwrap_or(&w.text);
+    volume
+        .split_once(':')
+        .is_some_and(|(from, _)| is_root(from))
+        || mount.split(',').any(|part| {
+            part.split_once('=')
+                .is_some_and(|(k, v)| matches!(k, "source" | "src") && is_root(v))
+        })
+}
+
 /// Text in which the shell would still substitute something.
 fn acts(text: &str) -> bool {
     let mut chars = text.chars().peekable();
@@ -1287,20 +1314,33 @@ pub(crate) fn outer(cmd: &str) -> Option<Outer> {
             // `export`, `unset` and their like are keywords to the parser.
             "declaration_command" | "unset_command" => {
                 if let Some(c) = n.child(0) {
-                    out.names.push(src[c.byte_range()].to_owned());
+                    match &src[c.byte_range()] {
+                        // `declare -A seen` starts a script as often as not,
+                        // so it counts for no more than `seen=()` does.
+                        "declare" | "typeset" | "readonly" => out.assigns = true,
+                        name => out.names.push(name.to_owned()),
+                    }
                 }
             }
             "command" => {
-                let mut words = words_of(n)
+                let words: Vec<_> = words_of(n)
                     .into_iter()
                     .map(|w| Word::read(w, src))
                     .skip_while(|w| {
                         matches!(w.fixed(), Some("command" | "builtin" | "time" | "noglob"))
-                    });
+                    })
+                    .collect();
                 // An unknown name still counts as a program being run.
-                if let Some(w) = words.next() {
-                    out.names.push(w.fixed().unwrap_or_default().to_owned());
+                let Some((first, args)) = words.split_first() else {
+                    return Some(());
+                };
+                // `eval 'cd x'` is `cd x`, if the code can be known.
+                if first.fixed() == Some("eval") && args.iter().all(|w| w.fixed().is_some()) {
+                    let code = join(args);
+                    let tree = parse(&code).filter(|t| !t.root_node().has_error())?;
+                    return walk(tree.root_node(), &code, depth + 1, out);
                 }
+                out.names.push(first.fixed().unwrap_or_default().to_owned());
                 return Some(());
             }
             _ => {}
@@ -1322,8 +1362,10 @@ pub(crate) fn outer(cmd: &str) -> Option<Outer> {
 }
 
 /// The words of the command that decides the exit code: the last one, not
-/// counting those in a substitution. A word that is not fixed is empty.
-pub(crate) fn last_command(cmd: &str) -> Option<Vec<String>> {
+/// counting those in a substitution. If that runs another program, as
+/// `sudo` does, those of that one follow, and so on. A word that is not fixed
+/// is empty.
+pub(crate) fn last_command(cmd: &str) -> Option<Vec<Vec<String>>> {
     let tree = parse(cmd)?;
     let mut last: Option<Node> = None;
     let mut todo = vec![tree.root_node()];
@@ -1341,13 +1383,25 @@ pub(crate) fn last_command(cmd: &str) -> Option<Vec<String>> {
     }
     let last = last?;
     if last.kind() == "test_command" {
-        return Some(vec!["test".into()]);
+        return Some(vec![vec!["test".into()]]);
     }
-    let words = words_of(last)
+    let words: Vec<_> = words_of(last)
         .into_iter()
-        .map(|w| Word::read(w, cmd).fixed().unwrap_or_default().to_owned())
+        .map(|w| Word::read(w, cmd))
         .collect();
-    Some(words)
+    let mut layers = vec![];
+    let mut words = &words[..];
+    while let Some((first, args)) = words.split_first() {
+        let text = |w: &Word| w.fixed().unwrap_or_default().to_owned();
+        layers.push(words.iter().map(text).collect());
+        let name = first.fixed().unwrap_or_default();
+        let name = name.rsplit('/').next().unwrap_or_default();
+        let Some(at) = table::wrapper(name).and_then(|w| w.inner(args)) else {
+            break;
+        };
+        words = &args[at..];
+    }
+    Some(layers)
 }
 
 #[cfg(test)]

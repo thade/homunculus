@@ -121,7 +121,9 @@ impl Session {
             // It may have been a `cd`, and what follows starts from there.
             step.cwd = tidy(cwd);
         }
-        step.exit_code = Some(exit_code);
+        // Stopped with Ctrl-C: how it would have ended is not known. A hook
+        // does not get to report that.
+        step.exit_code = (exit_code != 130).then_some(exit_code);
         let step = step.clone();
         self.save()?;
         Ok(Some(step))
@@ -156,6 +158,10 @@ impl Session {
         self.steps.drain(..extra);
         if let Some(dir) = self.path.parent() {
             DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            // Once per terminal is often enough.
+            if !self.path.exists() {
+                remove_closed(dir);
+            }
         }
         let tmp = self.path.with_extension(format!("{}", std::process::id()));
         let written = self.write(&tmp).and_then(|()| fs::rename(&tmp, &self.path));
@@ -177,6 +183,31 @@ impl Session {
         }
         Ok(())
     }
+}
+
+/// Removes the files of terminals that are gone. An id starts with the process
+/// id of its shell and ends with a random number, so no other shell will ever
+/// use it again. Any other file is left alone.
+fn remove_closed(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let pid = name
+            .to_str()
+            .filter(|n| n.ends_with(".jsonl"))
+            .and_then(|n| n.split_once('-'))
+            .and_then(|(pid, _)| pid.parse::<libc::pid_t>().ok())
+            .filter(|pid| *pid > 0);
+        if pid.is_some_and(is_gone) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether no process has this id. One of another user's counts as there.
+fn is_gone(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only checks, and sends nothing.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    !found && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 /// The folder as it is written, so that one with a secret in its name still
@@ -285,6 +316,15 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_was_stopped_did_not_fail() {
+        let dir = Dir::new("stopped");
+        let id = run(&mut dir.open(9), "sleep 9");
+        let step = dir.open(9).finish(&id, 130, None, Path::new("/w"));
+        assert_eq!(step.unwrap().unwrap().exit_code, None);
+        assert_eq!(dir.open(9).steps[0].exit_code, None);
+    }
+
+    #[test]
     fn what_was_entered_at_the_prompt_is_what_counts() {
         let dir = Dir::new("prompt");
         let left = |s: &mut Session, cmd: &str| {
@@ -316,6 +356,37 @@ mod tests {
         s.finish(&id, 0, Some("cd /tmp"), Path::new("/tmp"))
             .unwrap();
         assert!(s.last(Path::new("/tmp")).is_ok());
+    }
+
+    #[test]
+    fn the_files_of_closed_terminals_go() {
+        let dir = Dir::new("closed");
+        fs::create_dir_all(&dir.0).unwrap();
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        let closed = format!("{}-ttys001-123.jsonl", child.id());
+        // This process, one of root's, and files that are not ours to judge.
+        let open = format!("{}-ttys002-7.jsonl", std::process::id());
+        let kept = [
+            &open,
+            "1-x-1.jsonl",
+            "notes.jsonl",
+            "-5-x.jsonl",
+            "0-x.jsonl",
+        ];
+        let not_a_step = format!("{}-notes.txt", child.id());
+        for name in kept.iter().copied().chain([&*closed, &*not_a_step]) {
+            fs::write(dir.0.join(name), "").unwrap();
+        }
+        run(&mut dir.open(9), "ls");
+        assert!(!dir.0.join(&closed).exists());
+        for name in kept.iter().copied().chain([&*not_a_step, "t.jsonl"]) {
+            assert!(dir.0.join(name).exists(), "{name}");
+        }
+        // Not looked for again in the same terminal.
+        fs::write(dir.0.join(&closed), "").unwrap();
+        run(&mut dir.open(9), "ls");
+        assert!(dir.0.join(&closed).exists());
     }
 
     #[test]

@@ -72,6 +72,21 @@ fn installed(names: &[&str], path: &OsStr) -> Vec<String> {
         .collect()
 }
 
+/// A name or a path with its line breaks and other control characters written
+/// out, `\n`: it is one line of the prompt, and not several.
+pub fn one_line(name: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        if breaks(c) {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Names only, sorted, directories marked with `/`, dotfiles included,
 /// cut at `LS_LIMIT`. Unreadable directory → empty string.
 fn listing(dir: &Path) -> String {
@@ -81,7 +96,7 @@ fn listing(dir: &Path) -> String {
     let mut names: Vec<String> = entries
         .flatten()
         .map(|e| {
-            let mut name = e.file_name().to_string_lossy().into_owned();
+            let mut name = one_line(&e.file_name().to_string_lossy());
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 name.push('/');
             }
@@ -114,6 +129,12 @@ mod tests {
         assert!(out.ends_with("… (3 more)"), "{out}");
         assert_eq!(out.lines().count(), LS_LIMIT + 1);
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_name_is_one_line() {
+        assert_eq!(one_line("a\n# b\u{2028}\u{1b}"), "a\\n# b\\u{2028}\\u{1b}");
+        assert_eq!(one_line("é `b` \\ 日.txt"), "é `b` \\ 日.txt");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::provider;
+use crate::redact;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,20 +50,27 @@ pub fn dir() -> anyhow::Result<PathBuf> {
 /// file, for trying providers, and that one must exist: the defaults would
 /// send a request meant for a local model to a remote one.
 pub fn load() -> anyhow::Result<Config> {
-    match std::env::var_os("HM_CONFIG") {
+    let cfg = match std::env::var_os("HM_CONFIG") {
         Some(p) => read(Path::new(&p))?
-            .ok_or_else(|| anyhow::anyhow!("HM_CONFIG names a missing file: {}", p.display())),
-        None => Ok(read(&dir()?.join("config.toml"))?.unwrap_or_default()),
+            .ok_or_else(|| anyhow::anyhow!("HM_CONFIG names a missing file: {}", p.display()))?,
+        None => read(&dir()?.join("config.toml"))?.unwrap_or_default(),
+    };
+    if let Some(var) = cfg.provider.key_var() {
+        redact::keep_secret(var);
     }
+    Ok(cfg)
 }
 
 /// `None` if there is no such file.
 fn read(path: &Path) -> anyhow::Result<Option<Config>> {
     match std::fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map(Some).map_err(|e| {
+        Ok(text) => parse(&text).map(Some).map_err(|e| {
             // Not the error's own text, which quotes the line: that may
             // be an API key, put here by mistake.
-            let at = e.span().map_or(0, |s| s.start).min(text.len());
+            let Some(span) = e.span() else {
+                return anyhow::anyhow!("{}: {}", path.display(), e.message());
+            };
+            let at = span.start.min(text.len());
             let line = 1 + text.as_bytes()[..at]
                 .iter()
                 .filter(|b| **b == b'\n')
@@ -72,6 +80,20 @@ fn read(path: &Path) -> anyhow::Result<Option<Config>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(anyhow::anyhow!("{}: {e}", path.display())),
     }
+}
+
+fn parse(text: &str) -> Result<Config, toml::de::Error> {
+    use serde::de::Error;
+    let cfg: Config = toml::from_str(text)?;
+    let file: toml::Table = toml::from_str(text)?;
+    let named = file
+        .get("provider")
+        .is_some_and(|p| p.get("model").is_some());
+    // The default is Anthropic's, and no other server has it.
+    if cfg.provider.kind == provider::Kind::OpenAi && !named {
+        return Err(Error::custom("kind = \"openai\" needs a model"));
+    }
+    Ok(cfg)
 }
 
 /// The settings in use as a config.toml, and in comments where they are from
@@ -304,12 +326,13 @@ mod tests {
 
     #[test]
     fn provider_table_overrides() {
-        let c: Config = toml::from_str(
+        let c = parse(
             r#"
             confirm = "prompt"
             [provider]
             kind = "openai"
             base_url = "http://localhost:11434/v1"
+            model = "qwen3"
             effort = "high"
             "#,
         )
@@ -317,7 +340,16 @@ mod tests {
         assert_eq!(c.confirm, Confirm::Prompt);
         assert_eq!(c.provider.kind, provider::Kind::OpenAi);
         assert_eq!(c.provider.effort, Some(provider::Effort::High));
-        assert_eq!(c.provider.model, "claude-haiku-5-5");
+        assert_eq!(c.provider.model, "qwen3");
+    }
+
+    #[test]
+    fn another_server_is_not_asked_for_the_default_model() {
+        let err = parse("[provider]\nkind = \"openai\"").unwrap_err();
+        assert_eq!(err.message(), "kind = \"openai\" needs a model");
+        assert!(parse("[provider]\nkind = \"openai\"\nmodel = \"claude-haiku-5-5\"").is_ok());
+        let default = parse("[provider]\neffort = \"low\"").unwrap();
+        assert_eq!(default.provider.model, "claude-haiku-5-5");
     }
 
     #[test]
@@ -328,8 +360,7 @@ mod tests {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "toml") {
                 let text = std::fs::read_to_string(&path).unwrap();
-                toml::from_str::<Config>(&text)
-                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
                 n += 1;
             }
         }

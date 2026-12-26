@@ -127,9 +127,9 @@ pub enum Event {
 /// Why a request is being retried.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cause {
-    /// 429 or 5xx.
+    /// 429 or 5xx, but for 501.
     Status(u16),
-    /// Timeout, dropped connection, DNS failure.
+    /// Dropped connection, DNS failure.
     Network(String),
 }
 
@@ -152,6 +152,8 @@ pub trait Provider {
 pub enum Error {
     #[error(transparent)]
     Http(#[from] reqwest::Error),
+    #[error("no answer from {host} in {secs}s; timeout_s in the config sets how long hm waits")]
+    Timeout { host: String, secs: u64 },
     #[error("API returned {status}: {body}")]
     Api { status: u16, body: String },
     #[error("model declined the request{}", .0.as_deref().map(|c| format!(" ({c})")).unwrap_or_default())]
@@ -163,6 +165,8 @@ pub enum Error {
     /// With what the model said instead.
     #[error("model gave no command{}", said(.0))]
     NoCommand(String),
+    #[error("the command has a NUL character in it, which no shell can run")]
+    Nul,
     #[error("model exceeded {0} lookups")]
     TooManyLookups(usize),
     #[error("model called an unknown tool: {0}")]
@@ -206,7 +210,8 @@ pub struct Config {
     pub max_lookups: usize,
     /// Per-request HTTP timeout.
     pub timeout_s: u64,
-    /// Retries on 429 / 5xx before giving up.
+    /// Retries on 429, 5xx and network errors before giving up. Not after
+    /// `timeout_s`: the server may still be at work on the first one.
     pub max_retries: u32,
     /// Merged into every request body as-is, for fields one server wants
     /// and others reject: Z.ai `thinking = { type = "disabled" }`, Ollama

@@ -89,6 +89,17 @@ impl Hook {
     }
 }
 
+/// Why no shell can be given this, hook or not.
+pub fn cannot_run(cmd: &str) -> Option<&'static str> {
+    // A NUL ends an argument: the shell would run less than was shown.
+    if cmd.contains('\0') {
+        return Some("the command has a NUL character in it");
+    }
+    // The shell takes the line breaks off the end of what it is sent, so the
+    // line with the action would be all there is, and be run as the command.
+    cmd.trim().is_empty().then_some("the command is empty")
+}
+
 /// A line with the action and the step, then the command as it is, line
 /// breaks included.
 fn write_decision(
@@ -97,15 +108,8 @@ fn write_decision(
     step: Option<&str>,
     cmd: &str,
 ) -> io::Result<()> {
-    let refuse = |why| Err(io::Error::new(io::ErrorKind::InvalidInput, why));
-    // A NUL ends an argument: the shell would run less than was shown.
-    if cmd.contains('\0') {
-        return refuse("the command has a NUL character in it");
-    }
-    // The shell takes the line breaks off the end of what it is sent, so the
-    // line with the action would be all there is, and be run as the command.
-    if cmd.trim().is_empty() {
-        return refuse("the command is empty");
+    if let Some(why) = cannot_run(cmd) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
     }
     let step = step.map(|s| format!(" {s}")).unwrap_or_default();
     write!(out, "{}{step}\n{cmd}", action.name())
@@ -117,7 +121,7 @@ fn write_decision(
 #[rustfmt::skip]
 const SHELL_STATE: &[&str] = &[
     "cd", "pushd", "popd", "export", "unset", "source", ".", "alias", "unalias", "umask",
-    "ulimit", "hash", "rehash", "history", "fc", "jobs", "fg", "bg", "disown", "setopt",
+    "ulimit", "eval", "hash", "rehash", "history", "fc", "jobs", "fg", "bg", "disown", "setopt",
     "unsetopt", "bindkey", "autoload", "nvm", "conda", "mamba", "deactivate", "rvm", "sdk",
 ];
 
@@ -194,6 +198,13 @@ mod tests {
             "nvm use 20",
             "make 2>&1 | tee log; cd out",
             "command cd /tmp",
+            "eval \"$(ssh-agent -s)\"",
+            "eval \"$(brew shellenv)\"",
+            "eval 'cd /tmp'",
+            "eval FOO=1",
+            "declare -x FOO=1",
+            "typeset FOO=1",
+            "readonly X=1",
             "cd /tmp # and look around",
         ] {
             assert!(changes_shell(cmd), "{cmd}");
@@ -257,6 +268,9 @@ mod tests {
             "find . -name '*.log' -exec rm {} +",
             "cat > env.sh <<'EOF'\nexport A=1\nEOF",
             "declare() { cd /tmp; }",
+            "declare -A seen; for f in *; do seen[$f]=1; done; echo ${#seen[@]}",
+            "eval 'ls -la'",
+            "eval 'cd \"unclosed'",
             "cd \"unclosed",
             "",
         ] {
@@ -271,6 +285,7 @@ mod tests {
             "set -euo pipefail; cd build; make",
             "trap 'rm -f x' EXIT; cd /tmp",
             "cd /tmp; exec bash",
+            "eval 'cd /tmp; exit'",
         ] {
             assert!(!changes_shell(cmd), "{cmd}");
         }

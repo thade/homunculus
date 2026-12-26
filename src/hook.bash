@@ -1,4 +1,5 @@
-# hm shell hook for bash. In ~/.bashrc:  eval "$(hm --init bash)"
+# hm shell hook for bash. In ~/.bashrc, or on macOS ~/.bash_profile:
+#   eval "$(hm --init bash)"
 #
 # The menu draws on /dev/tty and the decision comes back on fd 3: a line with
 # the action and the step it is for, then the command. How the command ended

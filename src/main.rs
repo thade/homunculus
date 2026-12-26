@@ -1,4 +1,4 @@
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -123,17 +123,17 @@ impl Host for CliHost<'_> {
 const NOT_EXACT: &str = "hidden characters are shown as escapes: the printed command is not exact";
 
 /// Shown with a command such as `cd` when no shell hook will carry it out.
-fn no_hook() -> String {
-    let shell = std::env::var("SHELL").unwrap_or_default();
-    let shell = if shell.ends_with("/bash") {
-        "bash"
-    } else {
-        "zsh"
+/// `shell` is the user's, as `$SHELL` has it.
+fn no_hook(shell: &str, mac: bool) -> String {
+    // The Mac's Terminal starts bash as a login shell, which does not read
+    // ~/.bashrc.
+    let how = match shell.rsplit('/').next() {
+        Some("zsh") => "add eval \"$(hm --init zsh)\" to ~/.zshrc",
+        Some("bash") if mac => "add eval \"$(hm --init bash)\" to ~/.bash_profile",
+        Some("bash") => "add eval \"$(hm --init bash)\" to ~/.bashrc",
+        _ => "use hm from zsh or bash, with the hook that hm --init prints",
     };
-    format!(
-        "this only affects the shell it runs in, which ends with it; \
-         to run it in yours, add eval \"$(hm --init {shell})\" to ~/.{shell}rc"
-    )
+    format!("this only affects the shell it runs in, which ends with it; to run it in yours, {how}")
 }
 
 /// Said when the request had a secret in it.
@@ -147,15 +147,29 @@ const RUNNING: &str = "running… (Ctrl-C stops it)";
 /// terminal gets it escaped like the menu shows it, except that line breaks
 /// and tabs stay literal so a multi-line command still pastes. Says whether
 /// anything was escaped, so the caller can add the note.
-fn print_command(cmd: &str) -> bool {
-    if std::io::stdout().is_terminal() {
-        let (shown, escaped) = pasteable(cmd);
-        println!("{shown}");
-        escaped
+fn print_command(cmd: &str) -> io::Result<bool> {
+    let (shown, escaped) = if io::stdout().is_terminal() {
+        pasteable(cmd)
     } else {
-        println!("{cmd}");
-        false
+        (cmd.to_owned(), false)
+    };
+    print_out(&format!("{shown}\n"))?;
+    Ok(escaped)
+}
+
+/// On stdout. That its reader has gone is no error: `hm --config | head -1`.
+fn print_out(text: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        other => other,
     }
+}
+
+/// A line on stderr, if that can be written to: there is nowhere to say so
+/// when it cannot, and `eprintln!` would panic.
+fn say_err(line: &str) {
+    let _ = writeln!(io::stderr(), "{line}");
 }
 
 /// Asks the model. Under `--ro` a command that may write goes back once with
@@ -168,7 +182,7 @@ fn propose(
     zsh: bool,
 ) -> anyhow::Result<Proposal> {
     if redact(&req.text) != req.text {
-        eprintln!("hm: {LEFT_OUT}");
+        say_err(&format!("hm: {LEFT_OUT}"));
     }
     let mut host = CliHost {
         thinking: tty.map(|t| Thinking::new(t)),
@@ -199,8 +213,12 @@ fn with_gaps(mut p: Proposal) -> Proposal {
     p
 }
 
-/// The cap of `--ro`, on whatever is about to be shown or printed.
+/// The rating of whatever is about to be shown or printed. An error if it could
+/// not run at all, or under `--ro` may do more than read.
 fn capped(req: &Request, p: &Proposal, zsh: bool) -> anyhow::Result<Risk> {
+    if let Some(why) = hook::cannot_run(&p.command) {
+        anyhow::bail!(why);
+    }
     let risk = hook::rate(p, zsh);
     if req.read_only && risk.tier != Tier::Read {
         let why = prose(&risk.reasons.join("; "));
@@ -213,7 +231,7 @@ fn capped(req: &Request, p: &Proposal, zsh: bool) -> anyhow::Result<Risk> {
 /// An error on stderr. It may quote a server or the model, so it is escaped
 /// like a command, and what looks like a secret is taken out.
 fn complain(what: &str) {
-    eprintln!("hm: {}", pasteable(&redact(what)).0);
+    say_err(&format!("hm: {}", pasteable(&redact(what)).0));
 }
 
 fn main() -> ExitCode {
@@ -242,11 +260,11 @@ fn main_inner() -> anyhow::Result<ExitCode> {
 
     match cli.init {
         Some(Shell::Zsh) => {
-            print!("{}", hook::ZSH);
+            print_out(hook::ZSH)?;
             return Ok(ExitCode::SUCCESS);
         }
         Some(Shell::Bash) => {
-            print!("{}", hook::bash());
+            print_out(&hook::bash())?;
             return Ok(ExitCode::SUCCESS);
         }
         None => {}
@@ -256,12 +274,14 @@ fn main_inner() -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if cli.config {
-        print!("{}", config::show(&config::load()?)?);
+        print_out(&config::show(&config::load()?)?)?;
         return Ok(ExitCode::SUCCESS);
     }
     if cli.request.is_empty() && !cli.fix && cli.exit.is_none() {
-        Cli::command().print_help()?;
-        return Ok(ExitCode::SUCCESS);
+        return match Cli::command().print_help() {
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e.into()),
+            _ => Ok(ExitCode::SUCCESS),
+        };
     }
 
     let mut hm = Hm::new(config::load()?, cli.print_only)?;
@@ -499,16 +519,19 @@ impl Hm {
         warn_of_repeat(&mut proposal, ask);
 
         if let Some(started) = self.time_from.take() {
-            eprintln!("hm: {:.2}s to input", started.elapsed().as_secs_f64());
+            let secs = started.elapsed().as_secs_f64();
+            say_err(&format!("hm: {secs:.2}s to input"));
         }
         let hooked = self.hook.is_some();
         loop {
             let Some(tty) = &mut self.tty else {
-                self.print(&proposal, &risk);
+                self.print(&proposal, &risk)?;
                 return Ok(End::Done(ExitCode::SUCCESS));
             };
             if !hooked && hook::changes_shell(&proposal.command) {
-                proposal.warnings.push(no_hook());
+                let shell = std::env::var("SHELL").unwrap_or_default();
+                let mac = cfg!(target_os = "macos");
+                proposal.warnings.push(no_hook(&shell, mac));
             }
             let outcome = if self.cfg.confirm == Confirm::Prompt {
                 // No keys to press, but the proposal is shown the same way.
@@ -591,7 +614,7 @@ impl Hm {
                 say(tty, self.st, &said)?;
             }
             Err(e) => {
-                if print_command(cmd) {
+                if print_command(cmd)? {
                     say(tty, self.st, NOT_EXACT)?;
                 }
                 say(tty, self.st, &e.to_string())?;
@@ -601,25 +624,29 @@ impl Hm {
     }
 
     /// `-n`, or no terminal: the command on stdout.
-    fn print(&self, proposal: &Proposal, risk: &Risk) {
-        if print_command(&proposal.command) {
-            eprintln!("hm: {NOT_EXACT}");
+    fn print(&self, proposal: &Proposal, risk: &Risk) -> io::Result<()> {
+        if print_command(&proposal.command)? {
+            say_err(&format!("hm: {NOT_EXACT}"));
         }
         // No terminal to show the menu on, but a person may be reading stderr:
         // the warnings and the gaps go there, folded and escaped as the menu
         // would show them.
         if self.print_only {
-            return;
+            return Ok(());
         }
         if risk.tier != Tier::Read {
-            eprintln!("  {}", badge(risk, None));
+            say_err(&format!("  {}", badge(risk, None)));
         }
         for w in &proposal.warnings {
-            eprintln!("  ⚠ {}", prose(w));
+            say_err(&format!("  ⚠ {}", prose(w)));
         }
         if !proposal.placeholders.is_empty() {
-            eprintln!("  fill in: {}", prose(&proposal.placeholders.join(", ")));
+            say_err(&format!(
+                "  fill in: {}",
+                prose(&proposal.placeholders.join(", "))
+            ));
         }
+        Ok(())
     }
 }
 
@@ -641,10 +668,18 @@ fn warn_of_repeat(p: &mut Proposal, ask: &Ask) {
     let new = words(&p.command);
     if new == ran && last.exit_code.is_some_and(|c| c != 0) {
         p.warnings.push("this is the command that failed".into());
-    } else if last.tier != Tier::Read && new.contains(&ran) {
+    } else if last.tier != Tier::Read && has_command(&new, &ran) {
         p.warnings
             .push("this runs the last command again, and that one changes something".into());
     }
+}
+
+/// Whether `line` has `cmd` in it, whole: `mkdir abc` does not have `mkdir a`.
+fn has_command(line: &str, cmd: &str) -> bool {
+    let ends = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || ";|&()<>{}'\"`".contains(c));
+    line.match_indices(cmd).any(|(i, _)| {
+        ends(line[..i].chars().next_back()) && ends(line[i + cmd.len()..].chars().next())
+    })
 }
 
 #[cfg(test)]
@@ -721,5 +756,20 @@ mod tests {
         assert!(warned(Tier::Read, Some(1), "ls x", "ls x").contains("failed"));
         assert_eq!(warned(Tier::Read, Some(0), "ls", "ls | wc -l"), "");
         assert_eq!(warned(write, Some(1), "rm a", "rm -f b"), "");
+        assert!(warned(write, Some(0), "rm a", "(ls;rm a)|cat").contains("again"));
+        assert!(warned(write, Some(0), "rm a", "rm a b").contains("again"));
+        for new in ["mkdir abc", "mkdir a/b", "mkdir a.txt", "xmkdir a"] {
+            assert_eq!(warned(write, Some(0), "mkdir a", new), "", "{new}");
+        }
+    }
+
+    #[test]
+    fn the_hook_goes_in_the_file_that_the_shell_reads() {
+        assert!(no_hook("/bin/zsh", true).ends_with("(hm --init zsh)\" to ~/.zshrc"));
+        assert!(no_hook("/bin/bash", true).ends_with("to ~/.bash_profile"));
+        assert!(no_hook("/usr/bin/bash", false).ends_with("to ~/.bashrc"));
+        for other in ["/usr/bin/fish", ""] {
+            assert!(no_hook(other, true).contains("from zsh or bash"), "{other}");
+        }
     }
 }

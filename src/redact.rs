@@ -42,18 +42,41 @@ const PLAIN: &[&str] = &[
     "do", "does", "is", "in", "and", "or", "for", "to", "with", "on", "off",
 ];
 
+/// The API key that hm is set up to use.
+static OWN: OnceLock<String> = OnceLock::new();
+
 /// `text` with [`MARK`] in place of each secret.
 pub fn redact(text: &str) -> String {
     static KNOWN: OnceLock<Vec<String>> = OnceLock::new();
-    without(text, KNOWN.get_or_init(from_env))
+    let known = KNOWN.get_or_init(from_env);
+    match OWN.get() {
+        Some(own) => without(&text.replace(own, MARK), known),
+        None => without(text, known),
+    }
 }
+
+/// From here on, the value of this variable is secret whatever it is called
+/// and looks like. But for a short one: those are the made-up words that local
+/// servers are given, and may be in a command as well.
+pub fn keep_secret(var: &str) {
+    if let Ok(key) = std::env::var(var)
+        && key.len() >= LEAST_KEY
+    {
+        let _ = OWN.set(key);
+    }
+}
+
+/// The least length of a key that is told by its value alone.
+pub const LEAST_KEY: usize = 12;
 
 /// The keys in the environment, hm's own among them: known to be secret even
 /// where nothing about their shape says so.
 fn from_env() -> Vec<String> {
     std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .filter(|(name, value)| ends(name, SECRET) && !value.starts_with('/') && random(value))
+        .filter(|(name, value)| {
+            (ends(name, SECRET) || ends(name, PERHAPS)) && !value.starts_with('/') && random(value)
+        })
         .map(|(_, value)| value)
         .collect()
 }
@@ -197,14 +220,23 @@ fn named(text: &str, found: &mut Vec<Range<usize>>) {
         let v = &text[range.clone()];
         // Written close, it is an assignment. With a space it may be a
         // sentence, so the value has to be more than a word.
-        let close = sep == "=" && gap == 0 && before.len() == i;
+        let ahead = &name_end[..name_end.len() - name.len()];
+        let header = in_header(ahead) || (name.starts_with("-H") && ahead.ends_with(' '));
+        let close = (sep == "=" && gap == 0 && before.len() == i) || header;
         let says_so = close || quoted || v.contains(|c: char| !c.is_alphabetic());
         // A colon without a space is part of an address or a time.
-        let apart = sep == "=" || gap > 0 || quoted;
+        let apart = sep == "=" || gap > 0 || quoted || header;
         if apart && ((ends(name, SECRET) && says_so) || (ends(name, PERHAPS) && random(v))) {
             found.push(range);
         }
     }
+}
+
+/// Whether what follows this is the name of a header: `curl -H 'Name:value'`.
+fn in_header(before: &str) -> bool {
+    let before = before.trim_end_matches(['"', '\'', '\\']);
+    let flag = before.trim_end_matches([' ', '=']);
+    flag.ends_with(" -H") || flag.ends_with(" --header")
 }
 
 /// `--password value`, and the password in `curl -u user:password`.
@@ -358,6 +390,18 @@ mod tests {
             ("x --api-key=abc -v", "x --api-key=[redacted] -v"),
             ("http://h/?token=abc&n=1", "http://h/?token=[redacted]&n=1"),
             ("X-Api-Key: abc123", "X-Api-Key: [redacted]"),
+            (
+                "curl -H 'X-Api-Key:abc123def' h",
+                "curl -H 'X-Api-Key:[redacted]' h",
+            ),
+            (
+                "curl -HX-Auth-Token:abcdef h",
+                "curl -HX-Auth-Token:[redacted] h",
+            ),
+            (
+                "curl --header=\"X-Secret:abcdef\" h",
+                "curl --header=\"X-Secret:[redacted]\" h",
+            ),
             ("DB_PWD=x9", "DB_PWD=[redacted]"),
             ("MY_KEY=a1b2c3d4e5f6g7h8", "MY_KEY=[redacted]"),
         ] {
@@ -416,6 +460,8 @@ mod tests {
             "what does --token do",
             "ssh <user>@<host>",
             "git@github.com:me/token.git",
+            "curl -H 'Accept:text/html' -H 'X-Token:$TOKEN' http://h:80",
+            "ssh -L token:80:h x",
             "secret_santa.txt\nkeynote.key\npasswords.kdbx",
             "-----BEGIN CERTIFICATE-----\nMII",
             "é=ü: ñ://ö@",

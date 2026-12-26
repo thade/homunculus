@@ -28,6 +28,8 @@ proposal RUN {echo sum=$((40+2)) bash=${BASH_VERSION:+yes}; exit 7}
 proposal CD {cd /usr && export HM_T="hi!there"}
 proposal SRC {. $HM_SRC}
 proposal NOTE {cd /var # look; export HM_NOTE=ran}
+proposal EVAL {eval "$(echo export HM_E=evaluated)"}
+proposal DECL {declare -x HM_D=declared}
 proposal SNEAK {cd . ; arr=(1 2); i='arr[$(touch "$HOME/sneaked")]'; echo "$arr[$i]"}
 proposal TAB {echo "wow!tab"=$((50+5))}
 proposal QUOTES {echo "a\\b" 'c"d' `echo e` $((60+1))}
@@ -85,7 +87,7 @@ send "eval \"\$(command hm --init bash)\"\r"
 need "ready> "
 
 # A blank command is refused.
-hm BLANK \r
+send "HM_FAKE_PROPOSAL=\$BLANK hm what is this\r"
 need "the command is empty"
 need "ready> "
 
@@ -112,6 +114,15 @@ last {"executed":"cd /usr && export HM_T} {"cwd":"/usr"} {"exit_code":0}
 send "echo at=\${PWD}: t=\$HM_T: \$-:\r"
 need "at=/usr: t=hi!there: "
 need "H"
+need "ready> "
+
+# What `eval` and `declare` set is there after.
+hm EVAL y
+need "ready> "
+hm DECL y
+need "ready> "
+send "echo \$HM_E=\$HM_D\r"
+need "evaluated=declared"
 need "ready> "
 
 # This runs something in zsh, and only prints in bash.
