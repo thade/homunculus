@@ -56,7 +56,7 @@ fn host() -> String {
 }
 
 /// Those of `names` that are an executable file in a directory on `path`.
-fn installed(names: &[&str], path: &OsStr) -> Vec<String> {
+pub(crate) fn installed(names: &[&str], path: &OsStr) -> Vec<String> {
     // Dead entries are dropped first: under an automounter (`/home` on macOS)
     // every look inside one costs milliseconds, and there are many names.
     let dirs: Vec<_> = std::env::split_paths(path)

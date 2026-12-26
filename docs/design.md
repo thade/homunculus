@@ -104,11 +104,17 @@ Without the hook: binary runs commands as a subprocess (`bash -c`, or `sh -c` wh
 
 On every run the binary looks for a fixed list of ~40 common tools on `$PATH` (ffmpeg, jq, rg, fd, docker, python3, node, gh, …; `PROBED` in `src/context.rs`) and tells the model which it found, and that a common tool missing from the list is not installed. A few milliseconds, never stale, no round trip. The model may assume POSIX/coreutils basics on top of that.
 
-That is all there is. Whether the programs in a proposal exist is **not** checked, and hm knows nothing of the user's aliases and functions. What is planned for both is in [future.md](future.md#program-availability).
+Before a proposal is shown, hm checks that the programs in it are there:
+
+- `src/risk/programs.rs` finds them in the parse, also behind `sudo`, `xargs`, `find -exec`, `bash -c` and `$(…)`. It names only those that are sure to be needed as the machine is now, since a wrong "not found" costs a wait and trust. So it leaves out what stands beside another way (`open x || xdg-open x`), what the command looks for or puts there itself (`command -v jq`, `curl -o bin/jq`), and all that comes after an install, a `source`, a changed `PATH`, or a test of `uname`.
+- `src/installed.rs` asks the shell that will run the command, with `command -v`, which runs nothing. That takes a few milliseconds and also knows the builtins: the bash of macOS has no `mapfile`. For `sudo`, the `sbin` folders count too.
+- With one missing, the command goes back to the model once, to use something that is installed or else to propose only the install. The menu then says that it only installs, or, if the user had named the program, that the command does without it. If one is still missing, the menu warns of that. `-n` says so on stderr.
+
+hm knows nothing of the user's aliases and functions yet. In a command for the user's own shell the warning says that the name may be one of them. What is planned is in [future.md](future.md#program-availability).
 
 ## Risk tiers
 
-Parsed with tree-sitter-bash, not judged by the model (`src/risk/`). Model may add warnings but never lowers a tier. It also says which parts of a command are gaps to fill in, so a command with gaps is rated twice, with them filled in and as it is, and gets the higher tier: `sort <a> b` writes to `b` if `<a>` is left there. It is told to warn only of harm that the request does not make plain, since warnings on every command are soon not read; what a command covers or assumes goes in the explanation, behind `?`. Unknown commands round up. `assess` returns the tier with the reasons for it. Under `--ro` a command that is not read-tier goes back to the model once with those reasons, and then `hm` refuses it, with `-n` too.
+Parsed with tree-sitter-bash, not judged by the model (`src/risk/`). Model may add warnings but never lowers a tier. It also says which parts of a command are gaps to fill in, so a command with gaps is rated twice, with them filled in and as it is, and gets the higher tier: `sort <a> b` writes to `b` if `<a>` is left there. It is told to warn only of harm that the request does not make plain, since warnings on every command are soon not read; what a command covers or assumes goes in the explanation, behind `?`. Unknown commands round up. `assess` returns the tier with the reasons for it. Under `--ro` a command that is not read-tier goes back to the model once with those reasons (the same single time as for a missing program), and then `hm` refuses it, with `-n` too.
 
 The parser alone sees command names; destructiveness often hides in flags, arguments and indirection. Rules:
 
@@ -192,7 +198,7 @@ Three wires (`src/provider/`):
 
 0. Eval corpus: requests with expected command shape and expected risk tier, runnable against any provider. Doubles as the parser's test suite and is the only way to tell whether a prompt or model change made things worse. *Done: 40 requests in [evals/](../evals/README.md), checked by pattern and tier and never run.*
 1. One-shot: request → command → menu → run (subprocess). `trait Provider` with Anthropic and OpenAI-compatible (Ollama) from the start. *Done.*
-2. Risk tiers via parser: command table, indirection rounds up, no write-local yet. *Done, without alias expansion or resolving names on `$PATH`.*
+2. Risk tiers via parser: command table, indirection rounds up, no write-local yet. *Done, without alias expansion.*
 3. zsh hook: bash for ordinary commands, the prompt for ones that change the shell, prompt handoff, history. *Done; the cursor does not go to a placeholder yet.*
 4. host.md generation + practices.md. Context bundle, tool probe and redaction are *done*, the bundle without git and disk.
 5. Sessions + `hm -c` + post-run fix menu. *Done, without history.jsonl.*

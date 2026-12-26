@@ -5,6 +5,7 @@
 //! must be one this file knows. Anything else rounds up, so a gap here costs
 //! a keypress and not a file. See docs/design.md, Risk tiers.
 
+pub mod programs;
 mod table;
 mod word;
 
@@ -54,8 +55,8 @@ const MAX_DEPTH: usize = 200;
 /// `sort <a> b` writes to `b`, which is what runs if the user enters it
 /// without filling in `<a>`.
 pub fn of(p: &Proposal) -> Risk {
-    let filled = assess(&fill(&p.command, &p.placeholders, false));
-    let mut risk = assess(&fill(&p.command, &p.placeholders, true));
+    let filled = assess(&fill(&p.command, &p.placeholders, false, "x"));
+    let mut risk = assess(&fill(&p.command, &p.placeholders, true, "x"));
     if risk.tier <= filled.tier {
         return filled;
     }
@@ -65,9 +66,9 @@ pub fn of(p: &Proposal) -> Risk {
     risk
 }
 
-/// The command with a word in place of each gap; with `harmless`, only of
+/// The command with `word` in place of each gap; with `harmless`, only of
 /// those that cannot do anything if they are left as they are.
-fn fill(cmd: &str, gaps: &[String], harmless: bool) -> String {
+fn fill(cmd: &str, gaps: &[String], harmless: bool, word: &str) -> String {
     let plain = |c: char| c.is_alphanumeric() || " _-./".contains(c);
     gaps.iter()
         .map(|name| name.trim_matches(['<', '>']))
@@ -80,7 +81,7 @@ fn fill(cmd: &str, gaps: &[String], harmless: bool) -> String {
                 let word = if harmless && !ends_command(after) {
                     &gap
                 } else {
-                    "x"
+                    word
                 };
                 out.extend([before, word]);
                 rest = after;

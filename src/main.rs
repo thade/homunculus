@@ -10,12 +10,13 @@ use homunculus::model::{self, Context, Proposal, Request, Step, Tier};
 use homunculus::provider::{Event, Host, Provider};
 use homunculus::redact::{self, redact};
 use homunculus::risk::Risk;
+use homunculus::risk::programs;
 use homunculus::session::{self, Session};
 use homunculus::ui::{
     Outcome, Remedy, Style, Terminal, Thinking, Tty, badge, menu, nudge, pasteable, prompt, prose,
     remedy, say,
 };
-use homunculus::{config, context, failure, provider, run};
+use homunculus::{config, context, failure, installed, provider, run};
 
 #[derive(Parser)]
 #[command(
@@ -172,8 +173,8 @@ fn say_err(line: &str) {
     let _ = writeln!(io::stderr(), "{line}");
 }
 
-/// Asks the model. Under `--ro` a command that may write goes back once with
-/// the reasons.
+/// Asks the model. A command goes back once, with what is wrong with it: it
+/// needs a program that is not here, or under `--ro` it may write.
 fn propose(
     provider: &dyn Provider,
     req: &Request,
@@ -189,19 +190,57 @@ fn propose(
     };
     let proposal = with_gaps(provider.propose(req, ctx, &mut host)?);
     let risk = hook::rate(&proposal, to);
-    if !req.read_only || risk.tier == Tier::Read {
+    let allowed = |risk: &Risk| !req.read_only || risk.tier == Tier::Read;
+    let missing = installed::missing(&proposal, to);
+    let mut change = vec![];
+    if !allowed(&risk) {
+        change.push(format!(
+            "it must only read, and it was not recognised as read-only: {}. \
+             Use only plain read-only commands.",
+            risk.reasons.join("; ")
+        ));
+        if !proposal.placeholders.is_empty() {
+            change.push("Put each <placeholder> in quotes, or it is a redirect.".into());
+        }
+    }
+    if !missing.is_empty() {
+        change.push(format!(
+            "it needs {}, not found on this machine. Use what is installed.",
+            installed::list(&missing)
+        ));
+        if !req.read_only {
+            change.push(
+                "Only if nothing installed can do it, propose the command that installs what \
+                 is needed, and nothing after that."
+                    .into(),
+            );
+        }
+    }
+    if change.is_empty() {
         return Ok(proposal);
     }
-    let mut change = format!(
-        "it must only read, and it was not recognised as read-only: {}. \
-         Use only plain read-only commands.",
-        risk.reasons.join("; ")
-    );
-    if !proposal.placeholders.is_empty() {
-        change.push_str(" Put each <placeholder> in quotes, or it is a redirect.");
+    let again = provider::refine(req, &proposal.command, &change.join(" "));
+    let second = provider.propose(&again, ctx, &mut host).map(with_gaps);
+    match second {
+        Ok(mut p) if allowed(&hook::rate(&p, to)) => {
+            let named: Vec<_> = missing
+                .into_iter()
+                .filter(|name| has_command(&req.text, name))
+                .collect();
+            if !named.is_empty() && !programs::installs(&p) {
+                let what = installed::list(&named);
+                let was = if named.len() == 1 { "was" } else { "were" };
+                p.warnings.insert(
+                    0,
+                    format!("{what} {was} not found here, so this does without"),
+                );
+            }
+            Ok(p)
+        }
+        // All that was wrong with the first is said beside it.
+        _ if allowed(&risk) => Ok(proposal),
+        other => Ok(other?),
     }
-    let again = provider::refine(req, &proposal.command, &change);
-    Ok(with_gaps(provider.propose(&again, ctx, &mut host)?))
 }
 
 /// A secret that was kept from the model is a gap in its command, for the
@@ -523,7 +562,7 @@ impl Hm {
             }
         };
         let mut risk = capped(req, &proposal, to)?;
-        warn_of_repeat(&mut proposal, ask);
+        Self::add_warnings(&mut proposal, ask, to, self.print_only);
 
         if let Some(started) = self.time_from.take() {
             let secs = started.elapsed().as_secs_f64();
@@ -563,11 +602,30 @@ impl Hm {
                     let again = provider::refine(req, &proposal.command, &change);
                     proposal = propose(&**provider, &again, &ctx, Some(tty), to)?;
                     risk = capped(req, &proposal, to)?;
-                    warn_of_repeat(&mut proposal, ask);
+                    Self::add_warnings(&mut proposal, ask, to, self.print_only);
                 }
                 Outcome::Quit => return Ok(End::Done(ExitCode::SUCCESS)),
             }
         }
+    }
+
+    /// Warns of what hm itself can tell is wrong with a command.
+    fn add_warnings(p: &mut Proposal, ask: &Ask, to: Route, print_only: bool) {
+        warn_of_repeat(p, ask);
+        let missing = installed::missing(p, to);
+        let warning = if !missing.is_empty() {
+            installed::warning(&missing, p, to)
+        } else if programs::installs(p) && !asks_to_install(&ask.name) {
+            "this only installs what it takes; ask again after it".into()
+        } else {
+            return;
+        };
+        // `-n` shows no other warning, but without this one its output would
+        // pass for a command that does what was asked.
+        if print_only {
+            say_err(&format!("hm: {}", prose(&warning)));
+        }
+        p.warnings.insert(0, warning);
     }
 
     fn run(&mut self, ask: &Ask, cmd: &str, tier: Tier) -> anyhow::Result<End> {
@@ -679,6 +737,14 @@ fn warn_of_repeat(p: &mut Proposal, ask: &Ask) {
     }
 }
 
+/// Whether an install is what the user is after, going by their words.
+fn asks_to_install(request: &str) -> bool {
+    let start = ["install", "reinstall", "upgrad", "updat", "add", "set"];
+    let request = request.to_lowercase();
+    let mut words = request.split(|c: char| !c.is_alphanumeric());
+    words.any(|w| start.iter().any(|s| w.starts_with(s)))
+}
+
 /// Whether `line` has `cmd` in it, whole: `mkdir abc` does not have `mkdir a`.
 fn has_command(line: &str, cmd: &str) -> bool {
     let ends = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || ";|&()<>{}'\"`".contains(c));
@@ -734,6 +800,105 @@ mod tests {
         let cli = parse(&["--exit", "1", "--step", "a"]).unwrap();
         assert_eq!((cli.exit, cli.step.as_deref()), (Some(1), Some("a")));
         assert!(parse(&["--exit", "1", "--step", "a", "x"]).is_err());
+    }
+
+    /// Gives these commands in turn, and keeps what it was asked.
+    struct Script {
+        commands: std::cell::RefCell<Vec<&'static str>>,
+        asked: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl Provider for Script {
+        fn propose(
+            &self,
+            req: &Request,
+            _: &Context,
+            _: &mut dyn Host,
+        ) -> Result<Proposal, provider::Error> {
+            self.asked.borrow_mut().push(req.text.clone());
+            let mut commands = self.commands.borrow_mut();
+            if commands.is_empty() {
+                return Err(provider::Error::Parse("no more".into()));
+            }
+            Ok(Proposal {
+                command: commands.remove(0).into(),
+                explanation: String::new(),
+                warnings: vec![],
+                placeholders: vec![],
+            })
+        }
+    }
+
+    /// The command that comes of these, its warnings, and what was asked.
+    fn proposed(commands: &[&'static str], ro: bool) -> (String, String, Vec<String>) {
+        proposed_for("x", commands, ro)
+    }
+
+    fn proposed_for(
+        text: &str,
+        commands: &[&'static str],
+        ro: bool,
+    ) -> (String, String, Vec<String>) {
+        let script = Script {
+            commands: commands.to_vec().into(),
+            asked: vec![].into(),
+        };
+        let req = Request {
+            text: text.into(),
+            follow_up: false,
+            read_only: ro,
+        };
+        let p = propose(&script, &req, &Context::default(), None, Route::default()).unwrap();
+        (p.command, p.warnings.join("; "), script.asked.into_inner())
+    }
+
+    #[test]
+    fn a_program_that_is_not_here_goes_back_once() {
+        let (cmd, warnings, asked) = proposed(&["ls | sort"], false);
+        assert_eq!((cmd.as_str(), asked.len()), ("ls | sort", 1));
+        assert_eq!(warnings, "");
+
+        let (cmd, _, asked) = proposed(&["hm-no-such x", "ls"], false);
+        assert_eq!((cmd.as_str(), asked.len()), ("ls", 2));
+        assert!(asked[1].contains("it needs `hm-no-such`, not found"));
+        assert!(asked[1].contains("propose the command that installs"));
+
+        let (cmd, _, asked) = proposed(&["hm-no-such x", "hm-none x", "ls"], false);
+        assert_eq!((cmd.as_str(), asked.len()), ("hm-none x", 2));
+
+        let (cmd, _, _) = proposed(&["hm-no-such x", "brew install such"], false);
+        assert_eq!(cmd, "brew install such");
+
+        // The second try failed: the first is still worth showing.
+        assert_eq!(proposed(&["hm-no-such x"], false).0, "hm-no-such x");
+    }
+
+    #[test]
+    fn a_program_the_user_named_is_not_replaced_in_silence() {
+        let warnings = |text, second| proposed_for(text, &["hm-no-such x", second], false).1;
+        assert!(warnings("sizes with hm-no-such", "ls").contains("`hm-no-such` was not found"));
+        assert_eq!(warnings("show the sizes", "ls"), "");
+        assert_eq!(warnings("sizes with hm-no-such", "brew install such"), "");
+    }
+
+    #[test]
+    fn an_install_that_was_asked_for_is_told_from_one_that_was_not() {
+        assert!(asks_to_install("Install jq"));
+        assert!(asks_to_install("please update node"));
+        assert!(!asks_to_install("make scan.pdf searchable"));
+    }
+
+    #[test]
+    fn under_ro_nothing_is_installed() {
+        let (cmd, _, asked) = proposed(&["rm x; ls", "ls"], true);
+        assert_eq!((cmd.as_str(), asked.len()), ("ls", 2));
+        assert!(asked[1].contains("it must only read"));
+        assert!(!asked[1].contains("not found on this machine"));
+
+        let (_, _, asked) = proposed(&["hm-no-such x", "ls"], true);
+        assert!(asked[1].contains("it must only read"));
+        assert!(asked[1].contains("not found on this machine"));
+        assert!(!asked[1].contains("installs what"));
     }
 
     #[test]

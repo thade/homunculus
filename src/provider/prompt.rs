@@ -36,6 +36,8 @@ pub fn system(ctx: &Context, protocol: &str, lookups: bool) -> String {
         "You turn a request into one shell command for the user's machine. \
          Use bash/POSIX sh syntax only; no zsh-only features such as `**` globs or glob qualifiers. \
          {protocol} Only use programs that are present. \
+         If none of them does the job, propose only the command that installs one that does. \
+         Whether a program is installed is checked before the command is shown, so the command itself never checks. \
          Loops over files must redirect stdin from /dev/null. \
          A follow-up builds on the most recent step: reuse its command if that command only reads; \
          if it wrote anything, reuse only the read-only part before the first write and do not run the write again unless asked to. \

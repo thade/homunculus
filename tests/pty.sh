@@ -237,6 +237,19 @@ send "grep -c 'say nul' \$HOME/.homunculus/sessions/*.jsonl; echo NONE=\$?\r"
 need "NONE=1"
 need "$ "
 
+# A program that is not here is pointed out, with -n too, whose stdout is still
+# the command and nothing else.
+send "HM_FAKE_PROPOSAL='{\"command\":\"echo x | hm-no-such\",\"explanation\":\"\"}' $hm say gone\r"
+need "was not found here"
+send "q"
+need "$ "
+send "HM_FAKE_PROPOSAL='{\"command\":\"hm-no-such\",\"explanation\":\"\"}' $hm -n say gone | tr a-z A-Z\r"
+expect {
+    -re {was not found here.*HM-NO-SUCH|HM-NO-SUCH.*was not found here} {}
+    timeout { puts "\npty.sh: timed out waiting for the -n warning"; exit 1 }
+}
+need "$ "
+
 # With no proposal given it asks the provider, which for these tests is not
 # there, and there is no key to send it. See setup.sh.
 send "$hm -n say hi; echo OFFLINE=\$?\r"

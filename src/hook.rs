@@ -194,6 +194,17 @@ fn same_in_zsh(cmd: &str) -> bool {
     })
 }
 
+/// Whether the user's own shell is what the command goes to, with their aliases
+/// and functions.
+pub fn for_users_shell(cmd: &str, to: Route) -> bool {
+    to.to_prompt || changes_shell(cmd)
+}
+
+/// Whether a program is the shell's own, or a function that is defined there.
+pub fn acts_on_shell(name: &str) -> bool {
+    SHELL_STATE.contains(&name)
+}
+
 /// Whether a command is meant for the user's own shell. A wrong yes runs it as
 /// if typed, and `rate` takes that into account; a wrong no runs it in a shell
 /// that then exits.

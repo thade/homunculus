@@ -4,11 +4,9 @@ Postponed on purpose. Most of it is a table row, a prompt rule, or a small featu
 
 ## Program availability
 
-- Resolve every command name in the proposal on `$PATH`, shell builtins, and the user's aliases and functions before the menu is shown. A miss goes back to the model once to regenerate.
-- The hook passes alias definitions and function names on each call (zsh `${(kv)aliases}` / `${(k)functions}`, bash `alias -p` / `compgen -A function`). They stay in the binary for resolution and expansion; the model never sees them unless practices.md names one. Without the hook, only `$PATH` and builtins count.
+- The hook passes alias definitions and function names on each call (zsh `${(kv)aliases}` / `${(k)functions}`, bash `alias -p` / `compgen -A function`). They stay in the binary for resolution and expansion; the model never sees them unless practices.md names one. Until then hm says of an unknown name in a command for the user's own shell that it may be one of these.
 - Expand aliases before the risk rating. It matters only for a command entered at the prompt (`cd x && ls`), since bash does not see them. Only the first word of a simple command is expanded, recursively with a depth cap. A command that uses a zsh global alias (`alias -g`) is opaque. Functions, and aliases that resolve to one, round up to write-wide.
 - For the long tail the model may check candidates with one `command -v ffmpeg HandBrakeCLI …` lookup before choosing.
-- If nothing installed can do the job, say so and offer the install command (`brew install ffmpeg`, `apt install ffmpeg`) as a proposal of its own.
 
 ## Risk tier table contents
 
