@@ -1,6 +1,6 @@
 [package]
 name = "homunculus"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Turns a plain-English request into a shell command, and runs it when you say so"
 license = "MIT"
